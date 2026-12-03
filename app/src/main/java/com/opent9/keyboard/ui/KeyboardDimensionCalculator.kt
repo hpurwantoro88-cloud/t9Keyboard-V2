@@ -45,7 +45,7 @@ object KeyboardDimensionCalculator {
 
     /**
      * Calculates content horizontal offset, width, and landscape panel dock mode
-     * for one-handed mode, landscape compact+panel mode, or tablet ergonomic centering.
+     * for landscape compact+panel mode, portrait one-handed mode, or tablet ergonomic centering.
      */
     fun calculateLandscapeLayoutSpec(
         width: Int,
@@ -59,8 +59,6 @@ object KeyboardDimensionCalculator {
         val maxErgonomicWidthPx = 480f * density
 
         return when {
-            oneHandedMode == 1 -> LandscapeLayoutSpec(0f, w * 0.85f, LandscapePanelDock.NONE)
-            oneHandedMode == 2 -> LandscapeLayoutSpec(w * 0.15f, w * 0.85f, LandscapePanelDock.NONE)
             isLandscape && landscapeLayoutMode != "full" && widthDp >= 520f -> {
                 val compactWidth = minOf(w * 0.56f, 440f * density)
                     .coerceIn(300f * density, w * 0.62f)
@@ -70,6 +68,8 @@ object KeyboardDimensionCalculator {
                     else -> LandscapeLayoutSpec(0f, compactWidth, LandscapePanelDock.LEFT)
                 }
             }
+            !isLandscape && oneHandedMode == 1 -> LandscapeLayoutSpec(0f, w * 0.85f, LandscapePanelDock.NONE)
+            !isLandscape && oneHandedMode == 2 -> LandscapeLayoutSpec(w * 0.15f, w * 0.85f, LandscapePanelDock.NONE)
             widthDp > 600f && !isLandscape -> {
                 val cWidth = minOf(w, maxErgonomicWidthPx)
                 LandscapeLayoutSpec((w - cWidth) / 2f, cWidth, LandscapePanelDock.NONE)

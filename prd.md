@@ -50,9 +50,9 @@ Keyboard dimensions are computed dynamically in `KeyboardDimensionCalculator`:
 - **Portrait Height:** User-configurable `220dp–320dp` (default `260dp`), clamped to `max(220dp, 45% of screenHeightDp)` when `screenHeightDp > 100`.
 - **Landscape Height:** Scaled from `prefHeightDp * (maxLandscapeHeightDp / 260f)` where `maxLandscapeHeightDp = 48% of screenHeightDp` (or `180dp` fallback), clamped to `[140dp, max(160dp, maxLandscapeHeightDp)]`.
 - **Ergonomic Width, Landscape Compact + Panel & Offset:**
-  - `one_handed_mode == 1` (Left-Handed): `offsetX = 0`, `contentWidth = 85%` of view width.
-  - `one_handed_mode == 2` (Right-Handed): `offsetX = 15%`, `contentWidth = 85%` of view width.
-  - Landscape Compact + Utility Panel (`isLandscape && one_handed_mode == 0 && widthDp >= 520` when `landscape_layout_mode != "full"`): constrains Page 0 & Page 1 keypad to `compactWidth = clamp(min(0.56 * width, 440dp), 300dp, 0.62 * width)` and renders `LandscapePanelLayout` / `LandscapePanelRenderer` (Undo/Redo, Select All, 4-way Cursor D-Pad, Home/End, Copy/Cut/Paste, Swap Dock Side `⇄`, Emoji, Hide IME — or split Left/Right gutters in `"center"` mode), while Page 2/3 Symbols and Page 4 Emoji expand to full landscape width (`landscape_layout_mode`: `"left"`, `"right"`, `"center"`, `"full"`).
+  - Portrait `one_handed_mode == 1` (Left-Handed, `!isLandscape`): `offsetX = 0`, `contentWidth = 85%` of view width.
+  - Portrait `one_handed_mode == 2` (Right-Handed, `!isLandscape`): `offsetX = 15%`, `contentWidth = 85%` of view width.
+  - Landscape Compact + Utility Panel (`isLandscape && widthDp >= 520` when `landscape_layout_mode != "full"`, regardless of `one_handed_mode`): constrains Page 0 & Page 1 keypad to `compactWidth = clamp(min(0.56 * width, 440dp), 300dp, 0.62 * width)` and renders `LandscapePanelLayout` / `LandscapePanelRenderer` (Undo/Redo, Select All, 4-way Cursor D-Pad, Home/End, Copy/Cut/Paste, Swap Dock Side `⇄`, Emoji, Hide IME — or split Left/Right gutters in `"center"` mode), while Page 2/3 Symbols and Page 4 Emoji expand to full landscape width (`landscape_layout_mode`: `"left"`, `"right"`, `"center"`, `"full"`). In landscape, `one_handed_mode` is ignored so landscape always uses the configured `landscape_layout_mode`.
   - Large-screen portrait (`widthDp > 600` and not landscape): centered with `contentWidth = min(width, 480dp)`.
   - Default: full width (`offsetX = 0`, `contentWidth = width`).
 

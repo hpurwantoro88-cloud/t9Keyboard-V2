@@ -60,10 +60,34 @@ class LandscapeCompactPanelTest {
         assertEquals(LandscapePanelDock.NONE, narrow.panelDock)
         assertEquals(1400f, narrow.contentWidth, 0.01f)
 
-        // One-handed mode overrides landscape panel
-        val oneHanded = KeyboardDimensionCalculator.calculateLandscapeLayoutSpec(width, density, true, 1, "left")
-        assertEquals(LandscapePanelDock.NONE, oneHanded.panelDock)
-        assertEquals(width * 0.85f, oneHanded.contentWidth, 0.01f)
+        // Landscape keeps the exact same model even when one-handed mode is active (1 or 2)
+        for (oneHandedMode in listOf(1, 2)) {
+            val landscapeLeft = KeyboardDimensionCalculator.calculateLandscapeLayoutSpec(width, density, true, oneHandedMode, "left")
+            assertEquals(left, landscapeLeft)
+
+            val landscapeRight = KeyboardDimensionCalculator.calculateLandscapeLayoutSpec(width, density, true, oneHandedMode, "right")
+            assertEquals(right, landscapeRight)
+
+            val landscapeCenter = KeyboardDimensionCalculator.calculateLandscapeLayoutSpec(width, density, true, oneHandedMode, "center")
+            assertEquals(center, landscapeCenter)
+
+            val landscapeFull = KeyboardDimensionCalculator.calculateLandscapeLayoutSpec(width, density, true, oneHandedMode, "full")
+            assertEquals(full, landscapeFull)
+
+            val landscapeNarrow = KeyboardDimensionCalculator.calculateLandscapeLayoutSpec(1400, density, true, oneHandedMode, "left")
+            assertEquals(narrow, landscapeNarrow)
+        }
+
+        // Portrait still applies one-handed mode
+        val portraitLeft = KeyboardDimensionCalculator.calculateLandscapeLayoutSpec(1080, density, false, 1, "left")
+        assertEquals(0f, portraitLeft.offsetX, 0.01f)
+        assertEquals(1080f * 0.85f, portraitLeft.contentWidth, 0.01f)
+        assertEquals(LandscapePanelDock.NONE, portraitLeft.panelDock)
+
+        val portraitRight = KeyboardDimensionCalculator.calculateLandscapeLayoutSpec(1080, density, false, 2, "left")
+        assertEquals(1080f * 0.15f, portraitRight.offsetX, 0.01f)
+        assertEquals(1080f * 0.85f, portraitRight.contentWidth, 0.01f)
+        assertEquals(LandscapePanelDock.NONE, portraitRight.panelDock)
     }
 
     @Test
@@ -260,6 +284,14 @@ class LandscapeCompactPanelTest {
             view.measure(wSpec, hSpec)
             view.layout(0, 0, 1600, view.measuredHeight)
 
+            assertTrue(view.keyAtlas.isLandscapePanelActive)
+            assertEquals(LandscapePanelDock.LEFT, view.keyAtlas.landscapePanelLayout.dock)
+
+            // Enabling one-handed mode in landscape must preserve the landscape compact panel layout
+            PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putString("one_handed_mode", "2")
+                .commit()
+            view.reloadLayoutConfiguration()
             assertTrue(view.keyAtlas.isLandscapePanelActive)
             assertEquals(LandscapePanelDock.LEFT, view.keyAtlas.landscapePanelLayout.dock)
         } finally {
