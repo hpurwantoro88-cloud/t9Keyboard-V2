@@ -989,6 +989,23 @@ int main() {
     }
     std::cout << "[PASS] Test 23: slang_boost_enabled isolation verified" << std::endl;
 
+    // ------------------------------------------------------------------------
+    // Test 24: OPENT9N1 Version Enforcement (Reject legacy v1 scale=64 tables)
+    // ------------------------------------------------------------------------
+    {
+        NgramEngine versionTestNg;
+        assert(versionTestNg.setNgramData(enBgBuffer.data(), enBgBuffer.size()));
+        assert(versionTestNg.isLoaded());
+
+        std::vector<uint8_t> legacyV1 = enBgBuffer;
+        auto* hdr = reinterpret_cast<NgramHeaderV1*>(legacyV1.data());
+        assert(hdr->version == NGRAM_FORMAT_VERSION);
+        hdr->version = 1;
+        assert(!versionTestNg.setNgramData(legacyV1.data(), legacyV1.size()));
+        assert(!versionTestNg.isLoaded());
+    }
+    std::cout << "[PASS] Test 24: OPENT9N1 rejects legacy v1 header version" << std::endl;
+
     std::cout << "\n========================================" << std::endl;
     std::cout << "ALL OPENT9 CORE C++ TESTS PASSED!" << std::endl;
     std::cout << "========================================" << std::endl;

@@ -5,7 +5,7 @@
 
 struct NgramHeaderV1 {
     char magic[8];              // "OPENT9N1"
-    uint32_t version;           // 1
+    uint32_t version;           // NGRAM_FORMAT_VERSION (2: scale 160.0f)
     uint32_t prev_entry_count;  // Number of indexed previous words
     uint32_t bigram_count;      // Total NgramEdgeV1 entries
     uint32_t flags;             // Reserved (0)
@@ -28,7 +28,7 @@ struct PrevWordBucketV1 {
 
 struct NgramEdgeV1 {
     uint32_t next_word_id;      // word_id in paired OPENT9D2 lexicon
-    uint8_t quantized_log_prob; // Scaled [0..255] -> [0.0 .. 4.0]
+    uint8_t quantized_log_prob; // Scaled [0..255] -> [0.0 .. 1.59375] log10 boost
     uint8_t flags;
     uint16_t reserved;
 };
@@ -38,7 +38,8 @@ static_assert(sizeof(WordHashKeyV1) == 16, "WordHashKeyV1 must be 16 bytes");
 static_assert(sizeof(PrevWordBucketV1) == 16, "PrevWordBucketV1 must be 16 bytes");
 static_assert(sizeof(NgramEdgeV1) == 8, "NgramEdgeV1 must be 8 bytes");
 
-constexpr float NGRAM_PROB_SCALE = 160.0f; // 255 / 160.0 = 1.59375 (high-precision [0.0..1.50] log10 range)
+constexpr uint32_t NGRAM_FORMAT_VERSION = 2; // v2 introduces NGRAM_PROB_SCALE = 160.0f (incompatible with v1 scale 64.0f)
+constexpr float NGRAM_PROB_SCALE = 160.0f;   // 255 / 160.0 = 1.59375 (high-precision [0.0..1.50] log10 range)
 
 inline uint64_t fnv1aHash64Lower(const char* str) {
     if (!str) return 0;

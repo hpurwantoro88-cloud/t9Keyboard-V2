@@ -78,5 +78,19 @@ class SubtypeLanguageSyncTest {
         // Null subtype must not throw or change active language
         method.invoke(service, null)
         assertEquals("ID", NativeEngineBridge.getActiveLanguage())
+
+        // Helper extractSubtypeLocale prefers languageTag over legacy locale and handles null
+        assertEquals("id-ID", LanguageCycleHelper.extractSubtypeLocale(idTagSubtype))
+        assertEquals("in_ID", LanguageCycleHelper.extractSubtypeLocale(idSubtype))
+        assertNull(LanguageCycleHelper.extractSubtypeLocale(null))
+
+        // In-keyboard cycleLanguage safely attempts OS subtype sync even when headless/no window token
+        val cycleMethod = OpenT9InputMethodService::class.java.getDeclaredMethod(
+            "cycleLanguage",
+            android.view.inputmethod.InputConnection::class.java
+        ).apply { isAccessible = true }
+        cycleMethod.invoke(service, null)
+        assertEquals("EN", NativeEngineBridge.getActiveLanguage())
+        assertEquals("EN", inputView.activeLanguage)
     }
 }

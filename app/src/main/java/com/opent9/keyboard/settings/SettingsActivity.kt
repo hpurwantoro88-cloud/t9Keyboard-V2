@@ -77,34 +77,26 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
         findPreference<Preference>("audio_enabled")?.setOnPreferenceChangeListener { _, newValue ->
             val enabled = newValue as? Boolean ?: true
-            val volume = prefs.getInt("audio_volume", 60) / 100f
+            val volume = (prefs.getInt("audio_volume", 60) / 100f).coerceIn(0f, 1f)
             val style = (prefs.getString("audio_style", "0") ?: "0").toIntOrNull() ?: 0
-            NativeEngineBridge.syncAudioConfig(enabled, volume, style)
-            if (enabled) {
-                NativeEngineBridge.startAudio()
-                feedbackManager.playAudioPreview(style, volume, respectRingerMode = false)
-            } else {
-                NativeEngineBridge.stopAudio()
-            }
+            applyAudioPreferenceChange(enabled, volume, style, feedbackManager)
             true
         }
 
         findPreference<Preference>("audio_volume")?.setOnPreferenceChangeListener { _, newValue ->
+            val enabled = prefs.getBoolean("audio_enabled", true)
             val volPct = (newValue as? Number)?.toInt() ?: 60
             val volume = (volPct / 100f).coerceIn(0f, 1f)
             val style = (prefs.getString("audio_style", "0") ?: "0").toIntOrNull() ?: 0
-            NativeEngineBridge.syncAudioConfig(true, volume, style)
-            NativeEngineBridge.startAudio()
-            feedbackManager.playAudioPreview(style, volume, respectRingerMode = false)
+            applyAudioPreferenceChange(enabled, volume, style, feedbackManager)
             true
         }
 
         findPreference<Preference>("audio_style")?.setOnPreferenceChangeListener { _, newValue ->
+            val enabled = prefs.getBoolean("audio_enabled", true)
             val style = (newValue as? String)?.toIntOrNull() ?: 0
-            val volume = prefs.getInt("audio_volume", 60) / 100f
-            NativeEngineBridge.syncAudioConfig(true, volume, style)
-            NativeEngineBridge.startAudio()
-            feedbackManager.playAudioPreview(style, volume, respectRingerMode = false)
+            val volume = (prefs.getInt("audio_volume", 60) / 100f).coerceIn(0f, 1f)
+            applyAudioPreferenceChange(enabled, volume, style, feedbackManager)
             true
         }
 
@@ -132,6 +124,43 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
     override fun onStop() {
         super.onStop()
-        NativeEngineBridge.stopAudio()
+        if (NativeEngineBridge.isNativeLoaded) {
+            audioExecutor.execute { NativeEngineBridge.stopAudioIfImeHidden() }
+        } else {
+            NativeEngineBridge.stopAudioIfImeHidden()
+        }
+    }
+
+    companion object {
+        private val audioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "OpenT9-AudioPreview").apply { isDaemon = true }
+        }
+
+        internal fun applyAudioPreferenceChange(
+            enabled: Boolean,
+            volume: Float,
+            style: Int,
+            feedbackManager: KeyboardFeedbackManager,
+            runAsync: Boolean = NativeEngineBridge.isNativeLoaded,
+            syncConfig: (Boolean, Float, Int) -> Unit = NativeEngineBridge::syncAudioConfig,
+            startAudio: () -> Unit = NativeEngineBridge::startAudio,
+            stopAudioIfHidden: () -> Unit = NativeEngineBridge::stopAudioIfImeHidden
+        ) {
+            val safeVolume = volume.coerceIn(0f, 1f)
+            val action = {
+                syncConfig(enabled, safeVolume, style)
+                if (enabled && safeVolume > 0f) {
+                    startAudio()
+                    feedbackManager.playAudioPreview(style, safeVolume, respectRingerMode = false)
+                } else if (!enabled) {
+                    stopAudioIfHidden()
+                }
+            }
+            if (runAsync) {
+                audioExecutor.execute(action)
+            } else {
+                action()
+            }
+        }
     }
 }

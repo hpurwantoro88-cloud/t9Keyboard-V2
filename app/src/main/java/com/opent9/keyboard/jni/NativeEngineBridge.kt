@@ -90,6 +90,14 @@ object NativeEngineBridge {
         nativeSyncAudioConfig(enabled, volume, style)
     }
 
+    @Volatile
+    var isImeWindowVisible: Boolean = false
+        private set
+
+    fun setImeWindowVisible(visible: Boolean) {
+        isImeWindowVisible = visible
+    }
+
     fun startAudio() {
         if (!isNativeLoaded) return
         nativeStartAudio()
@@ -98,6 +106,12 @@ object NativeEngineBridge {
     fun stopAudio() {
         if (!isNativeLoaded) return
         nativeStopAudio()
+    }
+
+    fun stopAudioIfImeHidden() {
+        if (!isImeWindowVisible) {
+            stopAudio()
+        }
     }
 
     fun loadLexiconFd(langCode: String, fd: Int, offset: Long, length: Long): Boolean {

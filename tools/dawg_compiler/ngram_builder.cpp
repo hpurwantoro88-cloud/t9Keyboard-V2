@@ -120,6 +120,7 @@ int main(int argc, char** argv) {
     // prev_wid -> (next_wid -> weight)
     std::map<uint32_t, std::unordered_map<uint32_t, double>> bigrams;
     size_t skippedPairs = 0;
+    size_t skippedInvalid = 0;
     size_t loadedPairs = 0;
 
     for (int i = 3; i < argc; ++i) {
@@ -146,7 +147,16 @@ int main(int argc, char** argv) {
                 try {
                     weight = std::stod(trim(weightStr));
                 } catch (...) {
-                    weight = 100.0;
+                    std::cerr << "Warning: Skipping malformed weight '" << weightStr
+                              << "' for pair '" << prevWord << " -> " << nextWord << "'\n";
+                    skippedInvalid++;
+                    continue;
+                }
+                if (!std::isfinite(weight) || weight < 0.0) {
+                    std::cerr << "Warning: Skipping invalid weight (" << weight
+                              << ") for pair '" << prevWord << " -> " << nextWord << "'\n";
+                    skippedInvalid++;
+                    continue;
                 }
             }
 
@@ -253,7 +263,7 @@ int main(int argc, char** argv) {
 
     NgramHeaderV1 hdr{};
     std::memcpy(hdr.magic, "OPENT9N1", 8);
-    hdr.version = 1;
+    hdr.version = NGRAM_FORMAT_VERSION;
     hdr.prev_entry_count = static_cast<uint32_t>(buckets.size());
     hdr.bigram_count = static_cast<uint32_t>(allEdges.size());
     hdr.flags = 0;
@@ -274,8 +284,9 @@ int main(int argc, char** argv) {
         + buckets.size() * sizeof(PrevWordBucketV1)
         + allEdges.size() * sizeof(NgramEdgeV1);
 
-    std::cout << "Generated OPENT9N1 " << outputPath << "\n"
-              << "  Loaded pairs:  " << loadedPairs << " (skipped OOV: " << skippedPairs << ")\n"
+    std::cout << "Generated OPENT9N1 v" << NGRAM_FORMAT_VERSION << " " << outputPath << "\n"
+              << "  Loaded pairs:  " << loadedPairs << " (skipped OOV: " << skippedPairs
+              << ", invalid weight: " << skippedInvalid << ")\n"
               << "  Prev words:    " << buckets.size() << "\n"
               << "  Edge entries:  " << allEdges.size() << "\n"
               << "  Total size:    " << totalBytes << " bytes (" << (totalBytes / 1024.0) << " KB)\n";

@@ -36,7 +36,7 @@ bool NgramEngine::setNgramData(const uint8_t* data, size_t size) {
     }
 
     const NgramHeaderV1* hdr = reinterpret_cast<const NgramHeaderV1*>(data);
-    if (std::memcmp(hdr->magic, "OPENT9N1", 8) != 0 || hdr->version != 1) {
+    if (std::memcmp(hdr->magic, "OPENT9N1", 8) != 0 || hdr->version != NGRAM_FORMAT_VERSION) {
         clear();
         return false;
     }

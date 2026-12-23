@@ -4,12 +4,14 @@ import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.InputMethodSubtype
 import com.opent9.keyboard.jni.NativeEngineBridge
 import com.opent9.keyboard.lexicon.LexiconLoader
@@ -356,6 +358,7 @@ class OpenT9InputMethodService : InputMethodService() {
 
     override fun onWindowShown() {
         super.onWindowShown()
+        NativeEngineBridge.setImeWindowVisible(true)
         if (settingsObserver.isAudioEnabled()) {
             NativeEngineBridge.startAudio()
         }
@@ -363,6 +366,7 @@ class OpenT9InputMethodService : InputMethodService() {
 
     override fun onWindowHidden() {
         super.onWindowHidden()
+        NativeEngineBridge.setImeWindowVisible(false)
         NativeEngineBridge.stopAudio()
         if (::learnedWordsRepository.isInitialized) {
             learnedWordsRepository.flushAsync()
@@ -379,6 +383,7 @@ class OpenT9InputMethodService : InputMethodService() {
             commitMultiTapActive()
         }
         super.onFinishInputView(finishingInput)
+        NativeEngineBridge.setImeWindowVisible(false)
         NativeEngineBridge.stopAudio()
         if (::learnedWordsRepository.isInitialized) {
             learnedWordsRepository.flushAsync()
@@ -397,6 +402,7 @@ class OpenT9InputMethodService : InputMethodService() {
             commitMultiTapActive()
         }
         super.onFinishInput()
+        NativeEngineBridge.setImeWindowVisible(false)
         NativeEngineBridge.stopAudio()
         if (::keyboardView.isInitialized) {
             keyboardView.cancelAllGestures()
@@ -551,10 +557,10 @@ class OpenT9InputMethodService : InputMethodService() {
 
     private fun cycleLanguage(ic: InputConnection?) {
         val nextLang = LanguageCycleHelper.nextLanguage(NativeEngineBridge.getActiveLanguage())
-        switchLanguageTo(nextLang, ic)
+        switchLanguageTo(nextLang, ic, syncOsSubtype = true)
     }
 
-    private fun switchLanguageTo(targetLang: String, ic: InputConnection?) {
+    private fun switchLanguageTo(targetLang: String, ic: InputConnection?, syncOsSubtype: Boolean = true) {
         LanguageCycleHelper.switchToLanguage(
             targetLang = targetLang,
             hasActiveComposing = hasActiveComposing,
@@ -569,6 +575,9 @@ class OpenT9InputMethodService : InputMethodService() {
                 if (!hasActiveComposing) {
                     refreshIdleNextWordSuggestions(ic, null)
                 }
+                if (syncOsSubtype) {
+                    syncOsSubtypeForLanguage(newLang)
+                }
             },
             updateCandidatesFromNative = { inputConn ->
                 updateCandidatesFromNative(inputConn)
@@ -576,18 +585,36 @@ class OpenT9InputMethodService : InputMethodService() {
         )
     }
 
+    private fun syncOsSubtypeForLanguage(targetLang: String) {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        val imi = imm.enabledInputMethodList.firstOrNull { it.packageName == packageName } ?: return
+        val targetSubtype = imm.getEnabledInputMethodSubtypeList(imi, true).firstOrNull { subtype ->
+            val locale = LanguageCycleHelper.extractSubtypeLocale(subtype)
+            LanguageCycleHelper.resolveLanguageFromSubtypeLocale(locale) == targetLang
+        } ?: return
+
+        val currentLocale = LanguageCycleHelper.extractSubtypeLocale(imm.currentInputMethodSubtype)
+        if (LanguageCycleHelper.resolveLanguageFromSubtypeLocale(currentLocale) == targetLang) return
+
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                switchInputMethod(imi.id, targetSubtype)
+            } else {
+                val token = window?.window?.attributes?.token ?: return
+                @Suppress("DEPRECATION")
+                imm.setInputMethodAndSubtype(token, imi.id, targetSubtype)
+            }
+        } catch (e: Exception) {
+            Log.w("OpenT9IME", "Failed to sync OS subtype for $targetLang: ${e.message}")
+        }
+    }
+
     override fun onCurrentInputMethodSubtypeChanged(newSubtype: InputMethodSubtype?) {
         super.onCurrentInputMethodSubtypeChanged(newSubtype)
-        @Suppress("DEPRECATION")
-        val legacyLocale = newSubtype?.locale
-        val locale = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-            newSubtype?.languageTag?.takeIf { it.isNotBlank() } ?: legacyLocale
-        } else {
-            legacyLocale
-        }
+        val locale = LanguageCycleHelper.extractSubtypeLocale(newSubtype)
         val targetLang = LanguageCycleHelper.resolveLanguageFromSubtypeLocale(locale) ?: return
         if (targetLang == NativeEngineBridge.getActiveLanguage()) return
-        switchLanguageTo(targetLang, currentInputConnection)
+        switchLanguageTo(targetLang, currentInputConnection, syncOsSubtype = false)
     }
 
     private fun handleKeyFlick(key: KeyInfo, direction: FlickDirection) {
@@ -818,6 +845,7 @@ class OpenT9InputMethodService : InputMethodService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        NativeEngineBridge.setImeWindowVisible(false)
         NativeEngineBridge.stopAudio()
         settingsObserver.stop()
     }

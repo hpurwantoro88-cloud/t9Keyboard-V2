@@ -1,6 +1,8 @@
 package com.opent9.keyboard
 
+import android.os.Build
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodSubtype
 import com.opent9.keyboard.jni.NativeEngineBridge
 import com.opent9.keyboard.prediction.SuggestionGuard
 import java.util.Locale
@@ -10,6 +12,17 @@ import java.util.Locale
  * OS subtype locale mapping, and composing state re-evaluation upon language swap.
  */
 object LanguageCycleHelper {
+
+    fun extractSubtypeLocale(subtype: InputMethodSubtype?): String? {
+        if (subtype == null) return null
+        @Suppress("DEPRECATION")
+        val legacyLocale = subtype.locale
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            subtype.languageTag.takeIf { it.isNotBlank() } ?: legacyLocale
+        } else {
+            legacyLocale
+        }
+    }
 
     fun resolveLanguageFromSubtypeLocale(locale: String?): String? {
         if (locale.isNullOrBlank()) return null

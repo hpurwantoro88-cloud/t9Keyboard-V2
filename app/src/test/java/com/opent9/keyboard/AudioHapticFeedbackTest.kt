@@ -194,21 +194,119 @@ class AudioHapticFeedbackTest {
 
     @Test
     fun testAudioAndHapticLivePreviewAndRingerModeGuard() {
+        val mockAudioManager = io.mockk.mockk<android.media.AudioManager>(relaxed = true)
+        val wrappedContext = object : android.content.ContextWrapper(context) {
+            override fun getSystemService(name: String): Any? {
+                return if (name == Context.AUDIO_SERVICE) mockAudioManager else super.getSystemService(name)
+            }
+        }
         val observer = SettingsObserver(context)
         observer.start()
-        val fm = com.opent9.keyboard.ui.KeyboardFeedbackManager(context) { observer }
+        val fm = com.opent9.keyboard.ui.KeyboardFeedbackManager(wrappedContext) { observer }
 
-        // Direct preview calls must execute cleanly without throwing
-        fm.playAudioPreview(0, 0.8f, respectRingerMode = false)
+        // Silent mode suppresses sound when respectRingerMode=true
+        io.mockk.every { mockAudioManager.ringerMode } returns android.media.AudioManager.RINGER_MODE_SILENT
         fm.playAudioPreview(1, 0.5f, respectRingerMode = true)
-        fm.playHapticPreview(35L)
+        io.mockk.verify(exactly = 0) { mockAudioManager.playSoundEffect(any(), any<Float>()) }
 
-        // When ringer mode is SILENT, respectRingerMode=true suppresses sound cleanly
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-        am.ringerMode = android.media.AudioManager.RINGER_MODE_SILENT
+        // Preview bypasses silent guard when respectRingerMode=false
+        fm.playAudioPreview(0, 0.8f, respectRingerMode = false)
+        io.mockk.verify(exactly = 1) { mockAudioManager.playSoundEffect(android.media.AudioManager.FX_KEY_CLICK, 0.8f) }
+
+        // Normal ringer mode allows click feedback sound
+        io.mockk.every { mockAudioManager.ringerMode } returns android.media.AudioManager.RINGER_MODE_NORMAL
+        fm.playAudioPreview(2, 0.6f, respectRingerMode = true)
+        io.mockk.verify(exactly = 1) { mockAudioManager.playSoundEffect(android.media.AudioManager.FX_KEY_CLICK, 0.6f) }
+
+        // Zero volume never plays sound
+        fm.playAudioPreview(0, 0f, respectRingerMode = false)
+        io.mockk.verify(exactly = 2) { mockAudioManager.playSoundEffect(any(), any<Float>()) }
+
+        // Silent mode suppresses playClickFeedback() audio
+        io.mockk.every { mockAudioManager.ringerMode } returns android.media.AudioManager.RINGER_MODE_SILENT
         fm.playClickFeedback()
+        io.mockk.verify(exactly = 2) { mockAudioManager.playSoundEffect(any(), any<Float>()) }
 
-        am.ringerMode = android.media.AudioManager.RINGER_MODE_NORMAL
+        fm.playHapticPreview(35L)
         observer.stop()
+    }
+
+    @Test
+    fun testSettingsAudioPreferenceChangeGuards() {
+        val mockAudioManager = io.mockk.mockk<android.media.AudioManager>(relaxed = true)
+        io.mockk.every { mockAudioManager.ringerMode } returns android.media.AudioManager.RINGER_MODE_NORMAL
+        val wrappedContext = object : android.content.ContextWrapper(context) {
+            override fun getSystemService(name: String): Any? {
+                return if (name == Context.AUDIO_SERVICE) mockAudioManager else super.getSystemService(name)
+            }
+        }
+        val fm = com.opent9.keyboard.ui.KeyboardFeedbackManager(wrappedContext) { null }
+
+        var syncedEnabled: Boolean? = null
+        var syncedVolume: Float? = null
+        var startCalls = 0
+        var stopCalls = 0
+
+        // Volume = 0f must sync config but NOT start audio or play preview
+        com.opent9.keyboard.settings.SettingsFragment.applyAudioPreferenceChange(
+            enabled = true,
+            volume = 0f,
+            style = 1,
+            feedbackManager = fm,
+            runAsync = false,
+            syncConfig = { e, v, _ -> syncedEnabled = e; syncedVolume = v },
+            startAudio = { startCalls++ },
+            stopAudioIfHidden = { stopCalls++ }
+        )
+        assertEquals(true, syncedEnabled)
+        assertEquals(0f, syncedVolume ?: -1f, 0.0001f)
+        assertEquals(0, startCalls)
+        assertEquals(0, stopCalls)
+        io.mockk.verify(exactly = 0) { mockAudioManager.playSoundEffect(any(), any<Float>()) }
+
+        // Enabled = false must NOT start audio or play preview, and calls stopAudioIfHidden
+        com.opent9.keyboard.settings.SettingsFragment.applyAudioPreferenceChange(
+            enabled = false,
+            volume = 0.8f,
+            style = 2,
+            feedbackManager = fm,
+            runAsync = false,
+            syncConfig = { e, v, _ -> syncedEnabled = e; syncedVolume = v },
+            startAudio = { startCalls++ },
+            stopAudioIfHidden = { stopCalls++ }
+        )
+        assertEquals(false, syncedEnabled)
+        assertEquals(0.8f, syncedVolume ?: -1f, 0.0001f)
+        assertEquals(0, startCalls)
+        assertEquals(1, stopCalls)
+        io.mockk.verify(exactly = 0) { mockAudioManager.playSoundEffect(any(), any<Float>()) }
+
+        // Enabled = true with positive volume starts audio and plays preview
+        com.opent9.keyboard.settings.SettingsFragment.applyAudioPreferenceChange(
+            enabled = true,
+            volume = 0.5f,
+            style = 0,
+            feedbackManager = fm,
+            runAsync = false,
+            syncConfig = { e, v, _ -> syncedEnabled = e; syncedVolume = v },
+            startAudio = { startCalls++ },
+            stopAudioIfHidden = { stopCalls++ }
+        )
+        assertEquals(true, syncedEnabled)
+        assertEquals(0.5f, syncedVolume ?: -1f, 0.0001f)
+        assertEquals(1, startCalls)
+        assertEquals(1, stopCalls)
+        io.mockk.verify(exactly = 1) { mockAudioManager.playSoundEffect(android.media.AudioManager.FX_KEY_CLICK, 0.5f) }
+    }
+
+    @Test
+    fun testImeWindowVisibilityFlag() {
+        com.opent9.keyboard.jni.NativeEngineBridge.setImeWindowVisible(true)
+        assertTrue(com.opent9.keyboard.jni.NativeEngineBridge.isImeWindowVisible)
+        com.opent9.keyboard.jni.NativeEngineBridge.stopAudioIfImeHidden()
+
+        com.opent9.keyboard.jni.NativeEngineBridge.setImeWindowVisible(false)
+        assertFalse(com.opent9.keyboard.jni.NativeEngineBridge.isImeWindowVisible)
+        com.opent9.keyboard.jni.NativeEngineBridge.stopAudioIfImeHidden()
     }
 }
