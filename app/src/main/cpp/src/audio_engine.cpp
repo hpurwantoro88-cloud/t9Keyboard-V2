@@ -85,6 +85,8 @@ bool AudioEngine::start() {
 
     streamHealthy.store(true, std::memory_order_release);
     startFailed.store(false, std::memory_order_release);
+    idleFrames.store(0, std::memory_order_relaxed);
+    idleStopRequested.store(false, std::memory_order_release);
     return true;
 }
 
@@ -92,6 +94,8 @@ void AudioEngine::stop() {
     streamHealthy.store(false, std::memory_order_release);
     isPlaying.store(false, std::memory_order_release);
     startFailed.store(false, std::memory_order_release);
+    idleFrames.store(0, std::memory_order_relaxed);
+    idleStopRequested.store(false, std::memory_order_release);
     std::lock_guard<std::mutex> lock(streamMutex);
     if (stream) {
         stream->stop();
@@ -100,7 +104,18 @@ void AudioEngine::stop() {
     }
 }
 
+bool AudioEngine::stopIfIdle() {
+    if (!idleStopRequested.load(std::memory_order_acquire) ||
+        isPlaying.load(std::memory_order_acquire)) {
+        return false;
+    }
+    stop();
+    return true;
+}
+
 void AudioEngine::playClick(SoundStyle style, float volume) {
+    idleFrames.store(0, std::memory_order_relaxed);
+    idleStopRequested.store(false, std::memory_order_release);
     if (!streamHealthy.load(std::memory_order_acquire)) {
         if (startFailed.load(std::memory_order_acquire) || !start()) {
             return;
@@ -120,8 +135,13 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     float *output = static_cast<float*>(audioData);
     if (!isPlaying.load(std::memory_order_acquire)) {
         std::memset(output, 0, sizeof(float) * numFrames);
+        int64_t nextIdle = idleFrames.fetch_add(numFrames, std::memory_order_relaxed) + numFrames;
+        if (nextIdle >= IDLE_TIMEOUT_FRAMES) {
+            idleStopRequested.store(true, std::memory_order_release);
+        }
         return oboe::DataCallbackResult::Continue;
     }
+    idleFrames.store(0, std::memory_order_relaxed);
 
     const std::vector<float>* waveform = nullptr;
     switch (currentStyle.load(std::memory_order_relaxed)) {

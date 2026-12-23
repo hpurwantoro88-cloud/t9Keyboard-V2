@@ -1,20 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">OpenT9</string>
+    <string name="ime_name">Keyboard OpenT9</string>
     <string name="subtype_en_us">English (US)</string>
     <string name="subtype_in_id">Bahasa Indonesia</string>
+    <string name="settings_title">Pengaturan OpenT9</string>
 
-    <!-- Manual Input for SeekBars -->
-    <string name="pref_seekbar_manual_input_title">Masukkan Nilai</string>
-    <string name="pref_seekbar_range_hint">Rentang nilai: %1$d – %2$d</string>
-    <string name="pref_seekbar_error_empty">Nilai tidak boleh kosong</string>
-    <string name="pref_seekbar_error_invalid">Masukkan angka yang valid</string>
-    <string name="pref_seekbar_input_invalid">Nilai harus di antara %1$d dan %2$d</string>
-    <string name="pref_seekbar_tooltip">Ketuk untuk memasukkan angka secara manual</string>
-    <string name="pref_seekbar_content_description">%1$s: %2$d. Ketuk untuk memasukkan angka secara manual.</string>
-    <string name="dialog_ok">OK</string>
-    <string name="dialog_cancel">Batal</string>
+    <!-- Categories -->
+    <string name="pref_cat_appearance">Tampilan &amp; Tema</string>
+    <string name="pref_cat_audio_haptic">Audio &amp; Getar</string>
+    <string name="pref_cat_layout">Tata Letak &amp; Layar</string>
+    <string name="pref_cat_typing">Perilaku Pengetikan</string>
+    <string name="pref_cat_dictionary">Kamus &amp; Bahasa</string>
 
-    <!-- Keyboard Rearrangement -->
+    <!-- Appearance & Theme -->
+    <string name="pref_theme">Tema Keyboard</string>
+
+    <!-- Audio & Haptics -->
+    <string name="pref_haptic_enabled">Umpan Balik Getar</string>
+    <string name="pref_vibration_intensity">Intensitas Getaran (ms)</string>
+    <string name="pref_audio_enabled">Suara Klik Tombol</string>
+    <string name="pref_audio_volume">Volume Suara (%)</string>
+    <string name="pref_audio_style">Gaya Suara</string>
+
+    <!-- Layout -->
+    <string name="pref_keyboard_height">Tinggi Keseluruhan Keyboard (dp)</string>
+    <string name="pref_candidate_font_size">Ukuran Font Kandidat (sp)</string>
+    <string name="pref_one_handed">Mode Satu Tangan</string>
     <string name="pref_landscape_layout_mode">Tata Letak Landscape</string>
     <string name="pref_rearrange_layout">Tata Ulang Baris 4 &amp; Kolom 4</string>
     <string name="pref_rearrange_layout_summary">Geser dan sesuaikan posisi tombol pada baris 4 dan kolom 4</string>
@@ -26,7 +38,55 @@
     <string name="toast_layout_reset">Tata letak dikembalikan ke urutan default</string>
     <string name="rearrange_strip_hint">Geser tombol baris 4 &amp; kolom 4</string>
 
+    <!-- Typing -->
+    <string name="pref_default_input_mode">Mode Input Default</string>
+    <string name="pref_long_press_delay">Jeda Tekan Lama (ms)</string>
+    <string name="pref_multi_tap_timeout">Batas Waktu Multi-Tap (ms)</string>
+    <string name="pref_auto_caps">Huruf Kapital Otomatis</string>
+    <string name="pref_auto_space">Spasi Otomatis Setelah Kata</string>
+    <string name="pref_double_space_period">Titik dengan Spasi Ganda</string>
+    <string name="pref_space_scrubbing">Geser Kursor lewat Spasi</string>
+    <string name="pref_space_scrubbing_sensitivity">Sensitivitas Geser Kursor</string>
+    <string name="pref_space_scrubbing_hold">Tahan Sebentar Sebelum Geser</string>
+    <string name="pref_space_scrubbing_hold_summary">Tahan tombol spasi sebentar (150ms) sebelum menyeret untuk menggeser kursor</string>
+
     <!-- Dictionary -->
+    <string name="pref_startup_language">Bahasa Awal Utama</string>
+    <string name="pref_startup_language_summary">Bahasa default saat mulai (subtype IME sistem dapat menimpa saat berpindah aplikasi)</string>
     <string name="pref_bilingual_prediction">Prediksi Bilingual (ID + EN)</string>
     <string name="pref_bilingual_prediction_summary">Tampilkan saran kata Indonesia dan Inggris bersamaan tanpa ganti bahasa</string>
+    <string name="pref_slang_boost">Prioritas Kata Gaul / Slang</string>
+    <string name="pref_decay_half_life">Masa Paruh Peluruhan Frekuensi</string>
+    <string name="pref_manage_dict">Kelola Kamus Pengguna</string>
+    <string name="pref_manage_dict_summary">Lihat, cari, tambah, atau hapus kata pribadi yang dipelajari</string>
+    <string name="pref_reset_dict">Reset Kamus Pengguna</string>
+    <string name="pref_reset_dict_summary">Hapus semua kata gaul, kosakata pribadi, dan override frekuensi</string>
+
+    <!-- User Dictionary Editor & Candidate Dialogs -->
+    <string name="user_dict_title">Kamus Pengguna</string>
+    <string name="user_dict_search_hint">Cari kata…</string>
+    <string name="user_dict_empty">Belum ada kata pribadi yang tersimpan.</string>
+    <string name="user_dict_add">Tambah</string>
+    <string name="user_dict_add_title">Tambah Kata Pribadi</string>
+    <string name="user_dict_add_hint">Masukkan satu kata tanpa spasi atau angka</string>
+    <string name="user_dict_invalid_word">Masukkan satu kata yang valid (tanpa spasi atau angka)</string>
+    <string name="user_dict_word_added">Menambahkan \"%1$s\"</string>
+    <string name="reset_dict_dialog_title">Reset Kamus Pengguna</string>
+    <string name="reset_dict_dialog_message">Yakin ingin menghapus seluruh kata kustom dan frekuensi pribadi yang telah dipelajari?</string>
+    <string name="toast_dict_cleared">Kamus pengguna dibersihkan</string>
+    <string name="remove_suggestion_title">Hapus saran?</string>
+    <string name="remove_suggestion_message">Ingin menghapus \"%1$s\" dari daftar saran?</string>
+    <string name="btn_remove">Hapus</string>
+    <string name="toast_word_removed">Menghapus \"%1$s\"</string>
+
+    <!-- Manual Input for SeekBars -->
+    <string name="pref_seekbar_manual_input_title">Masukkan Nilai</string>
+    <string name="pref_seekbar_range_hint">Rentang nilai: %1$d – %2$d</string>
+    <string name="pref_seekbar_error_empty">Nilai tidak boleh kosong</string>
+    <string name="pref_seekbar_error_invalid">Masukkan angka yang valid</string>
+    <string name="pref_seekbar_input_invalid">Nilai harus di antara %1$d dan %2$d</string>
+    <string name="pref_seekbar_tooltip">Ketuk untuk memasukkan angka secara manual</string>
+    <string name="pref_seekbar_content_description">%1$s: %2$d. Ketuk untuk memasukkan angka secara manual.</string>
+    <string name="dialog_ok">OK</string>
+    <string name="dialog_cancel">Batal</string>
 </resources>

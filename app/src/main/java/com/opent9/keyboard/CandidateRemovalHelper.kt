@@ -57,7 +57,7 @@ object CandidateRemovalHelper {
         }
 
         try {
-            Toast.makeText(context, "Removed \"$word\"", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, context.getString(R.string.toast_word_removed, word), Toast.LENGTH_SHORT).show()
         } catch (_: Exception) {}
 
         return filtered

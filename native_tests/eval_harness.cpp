@@ -16,6 +16,7 @@
 #include "../app/src/main/cpp/include/native_config.hpp"
 #include "../app/src/main/cpp/include/ngram_engine.hpp"
 #include "../app/src/main/cpp/include/spatial_scoring.hpp"
+#include "../app/src/main/cpp/include/trigram_engine.hpp"
 
 #ifdef OPENT9_EVAL_TUNING
 extern float g_evalWeightSpatial;
@@ -388,14 +389,16 @@ SuiteResult evaluateSuite(
     // ---------------- Mode C: Contextual NWP & Disambiguation ----------------
     CandidateWord nwpCands[MAX_CANDIDATES];
     for (const auto& sent : sentences) {
+        if (config.bilingual_enabled != 0) engine.resetLanguagePrior();
         for (size_t wi = 1; wi < sent.size(); ++wi) {
+            const char* prev2 = (wi >= 2) ? sent[wi - 2].c_str() : nullptr;
             const std::string& prev = sent[wi - 1];
             const std::string& cur = sent[wi];
             std::vector<int> digits = wordToDigits(cur);
             res.modeCWords++;
 
-            // Idle NWP
-            int nwpCount = engine.getNextWordCandidates(prev.c_str(), config, nwpCands, MAX_CANDIDATES);
+            // Idle NWP (trigram w/ Stupid Backoff to bigram)
+            int nwpCount = engine.getNextWordCandidates(prev2, prev.c_str(), config, nwpCands, MAX_CANDIDATES);
             int nwpRank = -1;
             for (int i = 0; i < nwpCount; ++i) {
                 if (equalsCaseInsensitive(nwpCands[i].word, cur)) {
@@ -408,14 +411,14 @@ SuiteResult evaluateSuite(
             if (nwpRank >= 1) res.nwpMrrSum += 1.0 / nwpRank;
 
             // T9 without context
-            engine.setContextWord(nullptr);
+            engine.setContextWords(nullptr, nullptr);
             engine.reset();
             for (int d : digits) engine.pushStroke(d, grid.cx[d], grid.cy[d], scorer, config);
             int noCtxRank = findCandidateRank(engine, cur);
             if (noCtxRank == 1) res.noCtxT9Top1++;
 
             // T9 with context
-            engine.setContextWord(prev.c_str());
+            engine.setContextWords(prev2, prev.c_str());
             engine.reset();
             for (int d : digits) engine.pushStroke(d, grid.cx[d], grid.cy[d], scorer, config);
             int ctxRank = findCandidateRank(engine, cur);
@@ -425,9 +428,11 @@ SuiteResult evaluateSuite(
 
             if (noCtxRank != 1 && ctxRank == 1) res.ctxImproved++;
             if (noCtxRank == 1 && ctxRank != 1) res.ctxRegressed++;
+            if (config.bilingual_enabled != 0) engine.updateLanguagePriorFromCommit(cur.c_str(), false);
         }
     }
-    engine.setContextWord(nullptr);
+    engine.resetLanguagePrior();
+    engine.setContextWords(nullptr, nullptr);
 
     return res;
 }
@@ -477,25 +482,111 @@ void printResult(std::ostream& os, const SuiteResult& r) {
        << "    Context Flips: improved=" << r.ctxImproved << " | regressed(over-steer)=" << r.ctxRegressed << "\n";
 }
 
+bool parseBaselineMetrics(const std::string& path,
+                          std::vector<double>& cleanTop1,
+                          std::vector<double>& b1SlipTop1,
+                          std::vector<double>& b2SlipTop1,
+                          std::vector<double>& nwpTop1) {
+    std::ifstream in(path);
+    if (!in.is_open()) return false;
+    std::string line;
+    enum Section { NONE, MODE_A, MODE_B1, MODE_B2, MODE_C } sec = NONE;
+    auto extractAfter = [](const std::string& s, const std::string& key, double& outVal) -> bool {
+        size_t pos = s.find(key);
+        if (pos == std::string::npos) return false;
+        pos += key.size();
+        try {
+            outVal = std::stod(s.substr(pos));
+            return true;
+        } catch (...) {
+            return false;
+        }
+    };
+    while (std::getline(in, line)) {
+        if (line.find("[Mode A:") != std::string::npos) { sec = MODE_A; continue; }
+        if (line.find("[Mode B1:") != std::string::npos) { sec = MODE_B1; continue; }
+        if (line.find("[Mode B2:") != std::string::npos) { sec = MODE_B2; continue; }
+        if (line.find("[Mode C:") != std::string::npos) { sec = MODE_C; continue; }
+        double val = 0.0;
+        if (sec == MODE_A && extractAfter(line, "Top-1: ", val)) cleanTop1.push_back(val);
+        else if (sec == MODE_B1 && extractAfter(line, "Top-1=", val)) b1SlipTop1.push_back(val);
+        else if (sec == MODE_B2 && extractAfter(line, "Top-1=", val)) b2SlipTop1.push_back(val);
+        else if (sec == MODE_C && line.find("Idle NWP:") != std::string::npos && extractAfter(line, "Top-1=", val)) nwpTop1.push_back(val);
+    }
+    return cleanTop1.size() == 3 && b1SlipTop1.size() == 3 && b2SlipTop1.size() == 3 && nwpTop1.size() == 3;
+}
+
+bool checkBaselineGates(const std::string& baselinePath, const SuiteResult results[3]) {
+    std::vector<double> baseClean, baseB1Slip, baseB2Slip, baseNwp;
+    if (!parseBaselineMetrics(baselinePath, baseClean, baseB1Slip, baseB2Slip, baseNwp)) {
+        std::cerr << "[GATE FAIL] Could not parse baseline metrics from " << baselinePath << "\n";
+        return false;
+    }
+    constexpr double TOL = 0.25;
+    constexpr double MAX_FCR = 1.00;
+    constexpr double MAX_P99_US = 500.0;
+    bool ok = true;
+    for (int i = 0; i < 3; ++i) {
+        const auto& r = results[i];
+        double b1Fcr = r.b1CleanDigitBaseTop1 > 0 ? (100.0 * r.b1CleanDigitFalseCorr / r.b1CleanDigitBaseTop1) : 0.0;
+        double b2Fcr = r.b2NearBorderCleanBaseTop1 > 0 ? (100.0 * r.b2NearBorderFalseCorr / r.b2NearBorderCleanBaseTop1) : 0.0;
+        double b1Slip = r.b1SingleSlipWords > 0 ? (100.0 * r.b1SingleSlipTop1 / r.b1SingleSlipWords) : 0.0;
+        double b2Slip = r.b2SlipWords > 0 ? (100.0 * r.b2SlipTop1 / r.b2SlipWords) : 0.0;
+        double nwp = r.modeCWords > 0 ? (100.0 * r.nwpTop1 / r.modeCWords) : 0.0;
+        double p99 = r.modeA.percentileUs(0.99);
+
+        auto checkMin = [&](const char* metric, double actual, double baseline) {
+            if (actual + TOL < baseline) {
+                std::cerr << "[GATE FAIL] " << r.label << " " << metric << ": " << actual
+                          << "% < baseline " << baseline << "% (tol " << TOL << "%)\n";
+                ok = false;
+            }
+        };
+        checkMin("Clean Top-1", r.modeA.top1Pct(), baseClean[i]);
+        checkMin("B1 1-Slip Top-1", b1Slip, baseB1Slip[i]);
+        checkMin("B2 Border-Slip Top-1", b2Slip, baseB2Slip[i]);
+        checkMin("Idle NWP Top-1", nwp, baseNwp[i]);
+        if (b1Fcr >= MAX_FCR) {
+            std::cerr << "[GATE FAIL] " << r.label << " B1 FCR: " << b1Fcr << "% >= " << MAX_FCR << "%\n";
+            ok = false;
+        }
+        if (b2Fcr >= MAX_FCR) {
+            std::cerr << "[GATE FAIL] " << r.label << " B2 FCR: " << b2Fcr << "% >= " << MAX_FCR << "%\n";
+            ok = false;
+        }
+        if (p99 > MAX_P99_US) {
+            std::cerr << "[GATE FAIL] " << r.label << " p99 latency: " << p99 << "us > " << MAX_P99_US << "us\n";
+            ok = false;
+        }
+    }
+    if (ok) std::cout << "\n[GATE PASS] All suites passed regression gates against " << baselinePath << "\n";
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     std::string outPath;
+    std::string baselinePath;
     bool runSweep = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
             outPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--check-baseline") == 0 && i + 1 < argc) {
+            baselinePath = argv[++i];
         } else if (std::strcmp(argv[i], "--sweep") == 0) {
             runSweep = true;
         }
     }
 
-    std::vector<uint8_t> enLex, idLex, enBg, idBg;
+    std::vector<uint8_t> enLex, idLex, enBg, idBg, enTg, idTg;
     if (!loadBinaryFile("app/src/main/assets/dictionaries/en_lexicon.dawg", enLex) ||
         !loadBinaryFile("app/src/main/assets/dictionaries/id_lexicon.dawg", idLex) ||
         !loadBinaryFile("app/src/main/assets/dictionaries/en_bigrams.bin", enBg) ||
-        !loadBinaryFile("app/src/main/assets/dictionaries/id_bigrams.bin", idBg)) {
-        std::cerr << "Failed to load dictionary/bigram assets.\n";
+        !loadBinaryFile("app/src/main/assets/dictionaries/id_bigrams.bin", idBg) ||
+        !loadBinaryFile("app/src/main/assets/dictionaries/en_trigrams.bin", enTg) ||
+        !loadBinaryFile("app/src/main/assets/dictionaries/id_trigrams.bin", idTg)) {
+        std::cerr << "Failed to load dictionary/bigram/trigram assets.\n";
         return 1;
     }
 
@@ -517,6 +608,9 @@ int main(int argc, char** argv) {
     NgramEngine idNg, enNg;
     idNg.setNgramData(idBg.data(), idBg.size());
     enNg.setNgramData(enBg.data(), enBg.size());
+    TrigramEngine idTrigram, enTrigram;
+    idTrigram.setTrigramData(idTg.data(), idTg.size());
+    enTrigram.setTrigramData(enTg.data(), enTg.size());
 
     DawgEngine engine;
 
@@ -575,11 +669,13 @@ int main(int argc, char** argv) {
     cfg.bilingual_enabled = 0;
     engine.setLexiconData(idLex.data(), idLex.size());
     engine.setNgramEngine(&idNg);
+    engine.setTrigramEngine(&idTrigram);
     SuiteResult idRes = evaluateSuite("Indonesian (ID)", idSents, engine, scorer, grid, cfg);
 
     // 2. English
     engine.setLexiconData(enLex.data(), enLex.size());
     engine.setNgramEngine(&enNg);
+    engine.setTrigramEngine(&enTrigram);
     SuiteResult enRes = evaluateSuite("English (EN)", enSents, engine, scorer, grid, cfg);
 
     // 3. Bilingual (ID primary + EN secondary)
@@ -588,6 +684,8 @@ int main(int argc, char** argv) {
     engine.setSecondaryLexiconData(enLex.data(), enLex.size());
     engine.setNgramEngine(&idNg);
     engine.setSecondaryNgramEngine(&enNg);
+    engine.setTrigramEngine(&idTrigram);
+    engine.setSecondaryTrigramEngine(&enTrigram);
     SuiteResult biRes = evaluateSuite("Bilingual (ID+EN)", biSents, engine, scorer, grid, cfg);
 
     std::ostringstream report;
@@ -604,6 +702,12 @@ int main(int argc, char** argv) {
         if (out.is_open()) {
             out << report.str();
             std::cout << "\nSaved metrics to " << outPath << "\n";
+        }
+    }
+    if (!baselinePath.empty()) {
+        SuiteResult results[3] = {idRes, enRes, biRes};
+        if (!checkBaselineGates(baselinePath, results)) {
+            return 2;
         }
     }
     return 0;

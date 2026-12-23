@@ -45,6 +45,9 @@ class OpenT9InputMethodService : InputMethodService() {
         get() = if (::wordCorrectionController.isInitialized) wordCorrectionController.activeContext else null
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val idleAudioCheckRunnable = Runnable {
+        NativeEngineBridge.stopAudioIfIdleAsync()
+    }
     private var currentEditorInfo: EditorInfo? = null
 
     // Composing state tracking (Reflection targets for unit test suites)
@@ -161,7 +164,8 @@ class OpenT9InputMethodService : InputMethodService() {
             isPasswordMode = { isPasswordMode },
             getCurrentEditorInfo = { currentEditorInfo },
             onAutoCapsChanged = { updateAutoCaps(clearManualOverride = true) },
-            onInputModeChanged = { isT9 -> sessionTextT9Mode = isT9 }
+            onInputModeChanged = { isT9 -> sessionTextT9Mode = isT9 },
+            onLanguageChanged = { newLang -> switchLanguageTo(newLang, currentInputConnection, syncOsSubtype = true) }
         )
 
         setupKeyboardViewListeners()
@@ -356,18 +360,27 @@ class OpenT9InputMethodService : InputMethodService() {
         refreshIdleNextWordSuggestions(currentInputConnection, null)
     }
 
+    private fun scheduleIdleAudioCheck() {
+        mainHandler.removeCallbacks(idleAudioCheckRunnable)
+        if (settingsObserver.isAudioEnabled()) {
+            mainHandler.postDelayed(idleAudioCheckRunnable, AUDIO_IDLE_CHECK_DELAY_MS)
+        }
+    }
+
     override fun onWindowShown() {
         super.onWindowShown()
         NativeEngineBridge.setImeWindowVisible(true)
         if (settingsObserver.isAudioEnabled()) {
-            NativeEngineBridge.startAudio()
+            NativeEngineBridge.startAudioAsync()
+            scheduleIdleAudioCheck()
         }
     }
 
     override fun onWindowHidden() {
         super.onWindowHidden()
+        mainHandler.removeCallbacks(idleAudioCheckRunnable)
         NativeEngineBridge.setImeWindowVisible(false)
-        NativeEngineBridge.stopAudio()
+        NativeEngineBridge.stopAudioAsync()
         if (::learnedWordsRepository.isInitialized) {
             learnedWordsRepository.flushAsync()
         }
@@ -383,8 +396,9 @@ class OpenT9InputMethodService : InputMethodService() {
             commitMultiTapActive()
         }
         super.onFinishInputView(finishingInput)
+        mainHandler.removeCallbacks(idleAudioCheckRunnable)
         NativeEngineBridge.setImeWindowVisible(false)
-        NativeEngineBridge.stopAudio()
+        NativeEngineBridge.stopAudioAsync()
         if (::learnedWordsRepository.isInitialized) {
             learnedWordsRepository.flushAsync()
         }
@@ -403,7 +417,7 @@ class OpenT9InputMethodService : InputMethodService() {
         }
         super.onFinishInput()
         NativeEngineBridge.setImeWindowVisible(false)
-        NativeEngineBridge.stopAudio()
+        NativeEngineBridge.stopAudioAsync()
         if (::keyboardView.isInitialized) {
             keyboardView.cancelAllGestures()
             keyboardView.updateCandidates(emptyList())
@@ -552,6 +566,7 @@ class OpenT9InputMethodService : InputMethodService() {
     }
 
     private fun handleKeyTap(key: KeyInfo, touchX: Float, touchY: Float) {
+        scheduleIdleAudioCheck()
         KeyboardActionDispatcher.dispatchKeyTap(key, touchX, touchY, createActionContext())
     }
 
@@ -618,10 +633,12 @@ class OpenT9InputMethodService : InputMethodService() {
     }
 
     private fun handleKeyFlick(key: KeyInfo, direction: FlickDirection) {
+        scheduleIdleAudioCheck()
         KeyboardActionDispatcher.dispatchKeyFlick(key, direction, createActionContext())
     }
 
     private fun handleKeyLongPress(key: KeyInfo) {
+        scheduleIdleAudioCheck()
         KeyboardActionDispatcher.dispatchKeyLongPress(key, createActionContext())
     }
 
@@ -812,11 +829,20 @@ class OpenT9InputMethodService : InputMethodService() {
             return
         }
 
+        val ctx = PredictionContextHelper.extractContext(ic)
         val prevWord = if (!overridePrevWord.isNullOrBlank()) {
             overridePrevWord
         } else {
-            val ctx = PredictionContextHelper.extractContext(ic)
             if (ctx.hasTrailingSpace) ctx.prevWord else null
+        }
+        val prev2Word = if (!overridePrevWord.isNullOrBlank()) {
+            if (ctx.prevWord.equals(overridePrevWord, ignoreCase = true)) {
+                ctx.prev2Word
+            } else {
+                ctx.prevWord
+            }
+        } else {
+            if (ctx.hasTrailingSpace) ctx.prev2Word else null
         }
 
         if (prevWord.isNullOrBlank()) {
@@ -825,7 +851,7 @@ class OpenT9InputMethodService : InputMethodService() {
             return
         }
 
-        val nwp = NativeEngineBridge.getNextWordCandidates(prevWord)
+        val nwp = NativeEngineBridge.getNextWordCandidates(prev2Word, prevWord)
         activeCandidates = nwp
         keyboardView.updateCandidates(nwp, isIdlePrediction = nwp.isNotEmpty())
     }
@@ -845,8 +871,13 @@ class OpenT9InputMethodService : InputMethodService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        mainHandler.removeCallbacks(idleAudioCheckRunnable)
         NativeEngineBridge.setImeWindowVisible(false)
-        NativeEngineBridge.stopAudio()
+        NativeEngineBridge.stopAudioAsync()
         settingsObserver.stop()
+    }
+
+    companion object {
+        private const val AUDIO_IDLE_CHECK_DELAY_MS = 8500L
     }
 }

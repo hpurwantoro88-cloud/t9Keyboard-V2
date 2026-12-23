@@ -22,10 +22,30 @@ constexpr float EDIT_PENALTY_PER_SWITCH = 0.55f;
 constexpr float SLANG_LEXICON_BOOST = 0.35f;
 constexpr float SESSION_RECENCY_MAX_BOOST = 0.35f;
 constexpr double SESSION_RECENCY_HALF_LIFE_SEC = 21600.0; // 6 hours fast session recency
-constexpr uint8_t MAX_SPATIAL_EDITS = 1;
-constexpr size_t MAX_POOL_SIZE = MAX_BEAM_SIZE * 4;
+constexpr float SECOND_EDIT_MIN_LOG10_POSTERIOR = -0.65f; // P(k|x,y) >= 0.22 required for 2nd near-border edit
+constexpr float EXTRA_MULTI_EDIT_PENALTY = 0.45f;
+constexpr size_t MAX_POOL_SIZE = MAX_BEAM_SIZE * 8;
 constexpr size_t MAX_TERMINAL_POOL = MAX_BEAM_SIZE * 4;
 constexpr size_t MAX_COMPLETION_POOL = MAX_BEAM_SIZE * 2;
+
+inline uint8_t maxSpatialEditsForStrokeLen(int strokeLen) {
+    // Allow 2nd near-border edit from depth 4 onward so 2-slip paths survive to depth >= 6
+    return (strokeLen >= 4) ? 2 : 1;
+}
+
+inline int letterToT9Digit(char c) {
+    unsigned char uc = static_cast<unsigned char>(c);
+    char lc = static_cast<char>(std::tolower(uc));
+    if (lc >= 'a' && lc <= 'c') return 2;
+    if (lc >= 'd' && lc <= 'f') return 3;
+    if (lc >= 'g' && lc <= 'i') return 4;
+    if (lc >= 'j' && lc <= 'l') return 5;
+    if (lc >= 'm' && lc <= 'o') return 6;
+    if (lc >= 'p' && lc <= 's') return 7;
+    if (lc >= 't' && lc <= 'v') return 8;
+    if (lc >= 'w' && lc <= 'z') return 9;
+    return 0;
+}
 
 inline float activeWeightSpatial() {
 #ifdef OPENT9_EVAL_TUNING
@@ -41,6 +61,14 @@ inline float activeEditPenalty() {
 #else
     return EDIT_PENALTY_PER_SWITCH;
 #endif
+}
+
+inline float computeEditPenalty(uint8_t editCount) {
+    float p = activeEditPenalty() * static_cast<float>(editCount);
+    if (editCount >= 2) {
+        p += EXTRA_MULTI_EDIT_PENALTY * static_cast<float>(editCount - 1);
+    }
+    return p;
 }
 
 inline int maxExtraDeltaForStrokeLen(int strokeLen) {
@@ -116,7 +144,7 @@ inline float computeScoreFromLogFreq(
     }
     score += WEIGHT_CTX * contextBoost;
     score += activeWeightSpatial() * spatialScoreSum;
-    score -= activeEditPenalty() * static_cast<float>(editCount);
+    score -= computeEditPenalty(editCount);
     return score;
 }
 
@@ -227,11 +255,20 @@ T9SingleEngine::T9SingleEngine() {
 void T9SingleEngine::refreshContextBucket() {
     if (!ngramEngine || !ngramEngine->isLoaded() || !words || !stringPool || activeContextWord[0] == '\0') {
         activeContextBucket = NgramEngine::INVALID_BUCKET;
-        return;
+    } else {
+        activeContextBucket = ngramEngine->resolvePrevBucket(
+            activeContextWord, words, totalWords, stringPool, totalStringBytes
+        );
     }
-    activeContextBucket = ngramEngine->resolvePrevBucket(
-        activeContextWord, words, totalWords, stringPool, totalStringBytes
-    );
+
+    if (!trigramEngine || !trigramEngine->isLoaded() || !words || !stringPool ||
+        activeContextPrev2[0] == '\0' || activeContextWord[0] == '\0') {
+        activeTrigramBucket = TrigramEngine::INVALID_BUCKET;
+    } else {
+        activeTrigramBucket = trigramEngine->resolveContextBucket(
+            activeContextPrev2, activeContextWord, words, totalWords, stringPool, totalStringBytes
+        );
+    }
 }
 
 void T9SingleEngine::setNgramEngine(const NgramEngine* ngram) {
@@ -239,14 +276,28 @@ void T9SingleEngine::setNgramEngine(const NgramEngine* ngram) {
     refreshContextBucket();
 }
 
+void T9SingleEngine::setTrigramEngine(const TrigramEngine* trigram) {
+    trigramEngine = trigram;
+    refreshContextBucket();
+}
+
 void T9SingleEngine::setContextWord(const char* prevWord) {
-    if (!prevWord || prevWord[0] == '\0') {
-        activeContextWord[0] = '\0';
-        activeContextBucket = NgramEngine::INVALID_BUCKET;
-        return;
+    setContextWords(nullptr, prevWord);
+}
+
+void T9SingleEngine::setContextWords(const char* prev2Word, const char* prev1Word) {
+    if (!prev2Word || prev2Word[0] == '\0') {
+        activeContextPrev2[0] = '\0';
+    } else {
+        std::strncpy(activeContextPrev2, prev2Word, MAX_WORD_CHARS - 1);
+        activeContextPrev2[MAX_WORD_CHARS - 1] = '\0';
     }
-    std::strncpy(activeContextWord, prevWord, MAX_WORD_CHARS - 1);
-    activeContextWord[MAX_WORD_CHARS - 1] = '\0';
+    if (!prev1Word || prev1Word[0] == '\0') {
+        activeContextWord[0] = '\0';
+    } else {
+        std::strncpy(activeContextWord, prev1Word, MAX_WORD_CHARS - 1);
+        activeContextWord[MAX_WORD_CHARS - 1] = '\0';
+    }
     refreshContextBucket();
 }
 
@@ -264,6 +315,7 @@ bool T9SingleEngine::setLexiconData(const uint8_t* data, size_t size) {
         totalBucketWords = 0;
         totalStringBytes = 0;
         activeContextBucket = NgramEngine::INVALID_BUCKET;
+        activeTrigramBucket = TrigramEngine::INVALID_BUCKET;
     };
 
     if (!data || size < sizeof(DawgHeaderV2)) {
@@ -352,6 +404,7 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
     size_t poolSize = 0;
 
     int strokeLen = currentDepth + 1;
+    uint8_t maxSpatialEdits = maxSpatialEditsForStrokeLen(strokeLen);
     int maxExtraDelta = maxExtraDeltaForStrokeLen(strokeLen);
     float tierMargin = (strokeLen <= 3) ? 1.10f : 0.0f;
 
@@ -363,14 +416,18 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
             for (int h = 0; h < maxAllowedHyps; ++h) {
                 if (e.digit != hyps[h].digit) continue;
                 uint8_t nextEdits = prevEdits + (hyps[h].is_neighbor ? 1 : 0);
-                if (nextEdits > MAX_SPATIAL_EDITS) continue;
+                if (nextEdits > maxSpatialEdits) continue;
+                if (prevEdits >= 1 && hyps[h].is_neighbor &&
+                    hyps[h].log_likelihood < SECOND_EDIT_MIN_LOG10_POSTERIOR) {
+                    continue;
+                }
                 if (e.target_node >= totalNodes) continue;
 
                 float nextSpatial = prevSpatialSum + hyps[h].log_likelihood;
                 float normSpatial = normalizeSpatialScore(nextSpatial, strokeLen);
                 float maxLf = static_cast<float>(e.max_log_freq) / LOG_FREQ_SCALE;
                 float bScore = (WEIGHT_CORPUS * maxLf) + (activeWeightSpatial() * normSpatial)
-                             - (activeEditPenalty() * static_cast<float>(nextEdits));
+                             - computeEditPenalty(nextEdits);
 
                 bool updated = false;
                 for (size_t i = 0; i < poolSize; ++i) {
@@ -402,7 +459,7 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
         const StrokeState& prevState = history[currentDepth - 1];
         for (uint8_t b = 0; b < prevState.beam_count; ++b) {
             const BeamPath& bp = prevState.beam[b];
-            int allowedHyps = (bp.edit_count < MAX_SPATIAL_EDITS) ? hypCount : 1;
+            int allowedHyps = (bp.edit_count < maxSpatialEdits) ? hypCount : 1;
             addTargetNode(bp.node_index, bp.spatial_score_sum, bp.edit_count, allowedHyps);
         }
     }
@@ -413,14 +470,21 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
             return a.max_log_freq > b.max_log_freq;
         });
 
-        uint8_t beamCount = static_cast<uint8_t>(std::min(poolSize, MAX_BEAM_SIZE));
-        nextState.beam_count = beamCount;
-        for (uint8_t i = 0; i < beamCount; ++i) {
-            nextState.beam[i].node_index = candidatesPool[i].node_index;
-            nextState.beam[i].spatial_score_sum = candidatesPool[i].spatial_sum;
-            nextState.beam[i].score = candidatesPool[i].beam_score;
-            nextState.beam[i].edit_count = candidatesPool[i].edit_count;
+        constexpr uint8_t MAX_TWO_EDIT_BEAMS = 6;
+        uint8_t beamCount = 0;
+        uint8_t twoEditCount = 0;
+        for (size_t i = 0; i < poolSize && beamCount < MAX_BEAM_SIZE; ++i) {
+            if (candidatesPool[i].edit_count >= 2 && twoEditCount >= MAX_TWO_EDIT_BEAMS) {
+                continue;
+            }
+            nextState.beam[beamCount].node_index = candidatesPool[i].node_index;
+            nextState.beam[beamCount].spatial_score_sum = candidatesPool[i].spatial_sum;
+            nextState.beam[beamCount].score = candidatesPool[i].beam_score;
+            nextState.beam[beamCount].edit_count = candidatesPool[i].edit_count;
+            if (candidatesPool[i].edit_count >= 2) twoEditCount++;
+            beamCount++;
         }
+        nextState.beam_count = beamCount;
     } else {
         nextState.beam_count = 0;
     }
@@ -498,8 +562,18 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
         }
     };
 
-    bool hasStaticCtx = (ngramEngine && activeContextBucket != NgramEngine::INVALID_BUCKET);
+    bool hasTrigramCtx = (trigramEngine && activeTrigramBucket != TrigramEngine::INVALID_BUCKET);
+    bool hasBigramCtx = (ngramEngine && activeContextBucket != NgramEngine::INVALID_BUCKET);
+    bool hasStaticCtx = (hasTrigramCtx || hasBigramCtx);
     bool hasDynamicCtx = (dynamicStore && activeContextWord[0] != '\0');
+    auto staticContextBoost = [&](uint32_t wid) -> float {
+        if (hasTrigramCtx) {
+            float tb = trigramEngine->getTrigramBoost(activeTrigramBucket, wid);
+            if (tb > 0.0f) return tb;
+            return hasBigramCtx ? (0.40f * ngramEngine->getBigramBoost(activeContextBucket, wid)) : 0.0f;
+        }
+        return hasBigramCtx ? ngramEngine->getBigramBoost(activeContextBucket, wid) : 0.0f;
+    };
 
     for (uint8_t b = 0; b < nextState.beam_count; ++b) {
         const BeamPath& bp = nextState.beam[b];
@@ -521,10 +595,7 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
 
             if (dynamicStore && dynamicStore->isDeleted(wordStr)) continue;
 
-            float ctxBoost = 0.0f;
-            if (hasStaticCtx) {
-                ctxBoost += ngramEngine->getBigramBoost(activeContextBucket, wid);
-            }
+            float ctxBoost = hasStaticCtx ? staticContextBoost(wid) : 0.0f;
             if (hasDynamicCtx) {
                 ctxBoost += dynamicStore->getBigramBoost(activeContextWord, wordStr, nowSec, config.decay_half_life_days);
             }
@@ -611,7 +682,8 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
                     tt.edit_count = 0;
                     tt.is_slang = 0;
                     tt.frequency = dm.effective_freq;
-                    float corpusLog = std::log10(1.0f + static_cast<float>(dm.effective_freq));
+                    // Use base_freq only so hit_count is not double-counted alongside WEIGHT_USER * log10(1 + hit_count)
+                    float corpusLog = std::log10(1.0f + static_cast<float>(dm.base_freq));
                     tt.cand_score = computeScoreFromLogFreq(
                         corpusLog, dm.hit_count, dm.decay_factor,
                         config.slang_boost_enabled != 0, false,
@@ -625,7 +697,7 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
                     float ctxBoost = hasDynamicCtx
                         ? dynamicStore->getBigramBoost(activeContextWord, dm.word, nowSec, config.decay_half_life_days)
                         : 0.0f;
-                    float corpusLog = std::log10(1.0f + static_cast<float>(dm.effective_freq));
+                    float corpusLog = std::log10(1.0f + static_cast<float>(dm.base_freq));
                     float compScore = computeScoreFromLogFreq(
                         corpusLog, dm.hit_count, dm.decay_factor,
                         config.slang_boost_enabled != 0, false,
@@ -668,7 +740,7 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
             const DigitNodeV2& dn = nodes[bp.node_index];
             float normSpatial = normalizeSpatialScore(bp.spatial_score_sum, strokeLen);
             float baseOffset = (activeWeightSpatial() * normSpatial)
-                             - (activeEditPenalty() * static_cast<float>(bp.edit_count));
+                             - computeEditPenalty(bp.edit_count);
 
             if (dn.completion_count > 0) {
                 for (uint16_t c = 0; c < dn.completion_count; ++c) {
@@ -687,7 +759,7 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
                     if (dynamicStore && dynamicStore->isDeleted(wordStr)) continue;
                     if (containsWord(nextState.candidates, candCount, wordStr)) continue;
 
-                    float ctxBoost = hasStaticCtx ? ngramEngine->getBigramBoost(activeContextBucket, wid) : 0.0f;
+                    float ctxBoost = hasStaticCtx ? staticContextBoost(wid) : 0.0f;
                     if (hasDynamicCtx) {
                         ctxBoost += dynamicStore->getBigramBoost(activeContextWord, wordStr, nowSec, config.decay_half_life_days);
                     }
@@ -747,6 +819,37 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
         }
     }
 
+    if (terminalCount == 0 && strokeLen >= 6 && candCount > 0 && candCount < MAX_CANDIDATES) {
+        int fullDigits[MAX_STROKE_DEPTH];
+        for (int i = 0; i < currentDepth; ++i) fullDigits[i] = history[i].digit;
+        fullDigits[currentDepth] = digit;
+        uint8_t prevCount = candCount;
+
+        if (fullDigits[strokeLen - 2] != fullDigits[strokeLen - 1]) {
+            int swapped[MAX_STROKE_DEPTH];
+            std::memcpy(swapped, fullDigits, static_cast<size_t>(strokeLen) * sizeof(int));
+            std::swap(swapped[strokeLen - 2], swapped[strokeLen - 1]);
+            probeExactDigitSequence(swapped, strokeLen, 2.8f, nextState.candidates, candCount, MAX_CANDIDATES);
+        }
+        for (int i = 1; i < strokeLen && candCount < MAX_CANDIDATES; ++i) {
+            if (fullDigits[i] != fullDigits[i - 1]) continue;
+            int collapsed[MAX_STROKE_DEPTH];
+            int cLen = 0;
+            for (int j = 0; j < strokeLen; ++j) {
+                if (j == i) continue;
+                collapsed[cLen++] = fullDigits[j];
+            }
+            probeExactDigitSequence(collapsed, cLen, 2.6f, nextState.candidates, candCount, MAX_CANDIDATES);
+        }
+        if (candCount > prevCount) {
+            std::sort(nextState.candidates, nextState.candidates + candCount,
+                      [](const CandidateWord& a, const CandidateWord& b) {
+                if (a.score != b.score) return a.score > b.score;
+                return a.frequency > b.frequency;
+            });
+        }
+    }
+
     if (candCount == 0) {
         findClosestWords(digit, touchX, touchY, scorer, config, nextState.candidates, candCount, MAX_CANDIDATES);
     }
@@ -774,16 +877,125 @@ const CandidateWord* T9SingleEngine::getCandidates() const {
     return history[currentDepth - 1].candidates;
 }
 
+void T9SingleEngine::recordCommittedWord(const char* word, SpatialScorer& scorer) const {
+    if (!word || currentDepth <= 0) return;
+    int wordDigits[MAX_STROKE_DEPTH];
+    int dLen = 0;
+    for (size_t i = 0; word[i] != '\0' && dLen < static_cast<int>(MAX_STROKE_DEPTH); ++i) {
+        if (word[i] == '\'' || word[i] == '-') continue;
+        int d = letterToT9Digit(word[i]);
+        if (d < 2 || d > 9) return;
+        wordDigits[dLen++] = d;
+    }
+    // Strict exact-match guard: adapt centroids only when every pressed digit matches the committed word
+    if (dLen != currentDepth) return;
+    for (int i = 0; i < currentDepth; ++i) {
+        if (history[i].digit != wordDigits[i]) return;
+    }
+    for (int i = 0; i < currentDepth; ++i) {
+        scorer.recordTouchSample(history[i].digit, history[i].touch_x, history[i].touch_y);
+    }
+}
+
+float T9SingleEngine::lookupExactWordLogFreq(const char* word) const {
+    if (!header || !nodes || !edges || !words || !stringPool || !word || word[0] == '\0') {
+        return -1.0f;
+    }
+    int seq[MAX_STROKE_DEPTH];
+    int seqLen = 0;
+    for (size_t i = 0; word[i] != '\0' && seqLen < static_cast<int>(MAX_STROKE_DEPTH); ++i) {
+        if (word[i] == '\'' || word[i] == '-') continue;
+        int d = letterToT9Digit(word[i]);
+        if (d < 2 || d > 9) return -1.0f;
+        seq[seqLen++] = d;
+    }
+    if (seqLen == 0) return -1.0f;
+
+    uint32_t curNode = header->root_node_index;
+    for (int i = 0; i < seqLen; ++i) {
+        if (curNode >= totalNodes) return -1.0f;
+        uint32_t eIdx = nodes[curNode].first_child_edge;
+        bool found = false;
+        while (eIdx > 0 && eIdx < totalEdges) {
+            const DigitEdgeV2& e = edges[eIdx];
+            if (e.digit == seq[i]) {
+                curNode = e.target_node;
+                found = true;
+                break;
+            }
+            if (!e.has_next_sibling) break;
+            eIdx++;
+        }
+        if (!found) return -1.0f;
+    }
+    if (curNode >= totalNodes) return -1.0f;
+    const DigitNodeV2& tn = nodes[curNode];
+    for (uint16_t t = 0; t < tn.terminal_count; ++t) {
+        uint32_t bIdx = tn.terminal_offset + t;
+        if (bIdx >= totalBucketWords) break;
+        uint32_t wid = bucketWords[bIdx];
+        if (wid >= totalWords) continue;
+        const LexiconWordV2& lw = words[wid];
+        if (lw.str_offset >= totalStringBytes || lw.length >= MAX_WORD_CHARS) continue;
+        if (equalsCanonical(stringPool + lw.str_offset, word)) {
+            return static_cast<float>(lw.log_freq) / LOG_FREQ_SCALE;
+        }
+    }
+    return -1.0f;
+}
+
 int T9SingleEngine::getNextWordCandidates(const char* prevWord, const NativeConfig& config,
                                             CandidateWord* outCands, int maxCands) const {
-    if (!prevWord || prevWord[0] == '\0' || !outCands || maxCands <= 0) return 0;
+    return getNextWordCandidates(nullptr, prevWord, config, outCands, maxCands);
+}
+
+int T9SingleEngine::getNextWordCandidates(const char* prev2Word, const char* prev1Word,
+                                            const NativeConfig& config,
+                                            CandidateWord* outCands, int maxCands) const {
+    if (!prev1Word || prev1Word[0] == '\0' || !outCands || maxCands <= 0) return 0;
 
     int limit = std::min<int>(maxCands, static_cast<int>(MAX_CANDIDATES));
     uint8_t candCount = 0;
 
+    // 1. Trigram context (highest precision)
+    bool hasTrigramHits = false;
+    if (trigramEngine && trigramEngine->isLoaded() && words && stringPool && prev2Word && prev2Word[0] != '\0') {
+        uint32_t tBucket = trigramEngine->resolveContextBucket(
+            prev2Word, prev1Word, words, totalWords, stringPool, totalStringBytes
+        );
+        if (tBucket != TrigramEngine::INVALID_BUCKET) {
+            uint32_t topIds[MAX_CANDIDATES];
+            float topBoosts[MAX_CANDIDATES];
+            int k = trigramEngine->getTopNextWordIds(tBucket, topIds, topBoosts, limit);
+            for (int i = 0; i < k && candCount < limit; ++i) {
+                uint32_t wid = topIds[i];
+                if (wid >= totalWords) continue;
+                const LexiconWordV2& lw = words[wid];
+                if (lw.str_offset >= totalStringBytes || lw.length >= MAX_WORD_CHARS) continue;
+                const char* wordStr = stringPool + lw.str_offset;
+                if (dynamicStore && dynamicStore->isDeleted(wordStr)) continue;
+                if (containsWord(outCands, candCount, wordStr)) continue;
+
+                float corpusLog = static_cast<float>(lw.log_freq) / LOG_FREQ_SCALE;
+                bool isSlang = (lw.flags & LEX_FLAG_SLANG) != 0;
+                float slangBoost = (isSlang && config.slang_boost_enabled) ? 0.01f : 0.0f;
+
+                CandidateWord& cw = outCands[candCount++];
+                cw.length = lw.length;
+                // Tiny rank-preserving epsilon ensures exact raw-weight ties from trigram_builder are respected
+                cw.score = topBoosts[i] + 0.25f + (0.0005f * static_cast<float>(limit - i)) + (0.0001f * corpusLog) + slangBoost;
+                cw.frequency = approxRawFreq(lw.log_freq);
+                std::memcpy(cw.word, wordStr, lw.length + 1);
+                hasTrigramHits = true;
+            }
+        }
+    }
+
+    // 2. Stupid Backoff to bigram (full weight if no trigram hits, 0.65x backfill if trigram hit)
+    float bigramScale = hasTrigramHits ? 0.65f : 1.0f;
     if (ngramEngine && ngramEngine->isLoaded() && words && stringPool) {
         uint32_t bucketIdx = ngramEngine->resolvePrevBucket(
-            prevWord, words, totalWords, stringPool, totalStringBytes
+            prev1Word, words, totalWords, stringPool, totalStringBytes
         );
         if (bucketIdx != NgramEngine::INVALID_BUCKET) {
             uint32_t topIds[MAX_CANDIDATES];
@@ -804,12 +1016,14 @@ int T9SingleEngine::getNextWordCandidates(const char* prevWord, const NativeConf
 
                 CandidateWord& cw = outCands[candCount++];
                 cw.length = lw.length;
-                cw.score = topBoosts[i] + (0.002f * corpusLog) + slangBoost;
+                cw.score = (topBoosts[i] * bigramScale) + (0.0005f * static_cast<float>(limit - i)) + (0.0001f * corpusLog) + slangBoost;
                 cw.frequency = approxRawFreq(lw.log_freq);
                 std::memcpy(cw.word, wordStr, lw.length + 1);
             }
         }
     }
+
+    const char* prevWord = prev1Word;
 
     if (dynamicStore) {
         DynamicStore::DynamicBigramMatch dynNext[MAX_CANDIDATES];
@@ -881,8 +1095,18 @@ void T9SingleEngine::collectBestCompletions(
     size_t qSize = 0;
     int strokeLen = currentDepth + 1;
     uint8_t maxExtraDepth = static_cast<uint8_t>(maxExtraDeltaForStrokeLen(strokeLen));
-    bool hasStaticCtx = (ngramEngine && activeContextBucket != NgramEngine::INVALID_BUCKET);
+    bool hasTrigramCtx = (trigramEngine && activeTrigramBucket != TrigramEngine::INVALID_BUCKET);
+    bool hasBigramCtx = (ngramEngine && activeContextBucket != NgramEngine::INVALID_BUCKET);
+    bool hasStaticCtx = (hasTrigramCtx || hasBigramCtx);
     bool hasDynamicCtx = (dynamicStore && activeContextWord[0] != '\0');
+    auto staticContextBoost = [&](uint32_t wid) -> float {
+        if (hasTrigramCtx) {
+            float tb = trigramEngine->getTrigramBoost(activeTrigramBucket, wid);
+            if (tb > 0.0f) return tb;
+            return hasBigramCtx ? (0.40f * ngramEngine->getBigramBoost(activeContextBucket, wid)) : 0.0f;
+        }
+        return hasBigramCtx ? ngramEngine->getBigramBoost(activeContextBucket, wid) : 0.0f;
+    };
 
     auto pushChildren = [&](uint32_t nodeIdx, uint8_t curExtraDepth) {
         if (curExtraDepth >= maxExtraDepth) return;
@@ -937,7 +1161,7 @@ void T9SingleEngine::collectBestCompletions(
             if (dynamicStore && dynamicStore->isDeleted(wordStr)) continue;
             if (containsWord(outCands, candCount, wordStr)) continue;
 
-            float ctxBoost = hasStaticCtx ? ngramEngine->getBigramBoost(activeContextBucket, wid) : 0.0f;
+            float ctxBoost = hasStaticCtx ? staticContextBoost(wid) : 0.0f;
             if (hasDynamicCtx) {
                 ctxBoost += dynamicStore->getBigramBoost(activeContextWord, wordStr, nowSec, config.decay_half_life_days);
             }
@@ -970,12 +1194,84 @@ static const int ADJACENT_T9_KEYS[10][6] = {
     {6, 8, 5, -1}              // 9
 };
 
+void T9SingleEngine::probeExactDigitSequence(
+    const int* seq, int seqLen, float basePenalty,
+    CandidateWord* outCands, uint8_t& candCount, uint8_t maxCands
+) const {
+    if (!header || !nodes || !edges || !words || !seq || seqLen <= 0 || candCount >= maxCands) return;
+    uint32_t curNode = header->root_node_index;
+    for (int i = 0; i < seqLen; ++i) {
+        if (curNode >= totalNodes) return;
+        uint32_t eIdx = nodes[curNode].first_child_edge;
+        bool found = false;
+        while (eIdx > 0 && eIdx < totalEdges) {
+            const DigitEdgeV2& e = edges[eIdx];
+            if (e.digit == seq[i]) {
+                curNode = e.target_node;
+                found = true;
+                break;
+            }
+            if (!e.has_next_sibling) break;
+            eIdx++;
+        }
+        if (!found) return;
+    }
+    if (curNode >= totalNodes) return;
+    const DigitNodeV2& tn = nodes[curNode];
+    for (uint16_t t = 0; t < tn.terminal_count && candCount < maxCands; ++t) {
+        uint32_t bIdx = tn.terminal_offset + t;
+        if (bIdx >= totalBucketWords) break;
+        uint32_t wid = bucketWords[bIdx];
+        if (wid >= totalWords) continue;
+        const LexiconWordV2& lw = words[wid];
+        if (lw.str_offset >= totalStringBytes || lw.length >= MAX_WORD_CHARS) continue;
+        const char* wordStr = stringPool + lw.str_offset;
+        if (dynamicStore && dynamicStore->isDeleted(wordStr)) continue;
+        if (containsWord(outCands, candCount, wordStr)) continue;
+        CandidateWord& cw = outCands[candCount++];
+        cw.length = lw.length;
+        cw.frequency = approxRawFreq(lw.log_freq);
+        cw.score = (static_cast<float>(lw.log_freq) / LOG_FREQ_SCALE) - basePenalty;
+        std::memcpy(cw.word, wordStr, lw.length + 1);
+    }
+}
+
 void T9SingleEngine::findClosestWords(
     int digit, float touchX, float touchY, const SpatialScorer& scorer,
     const NativeConfig& config, CandidateWord* outCands, uint8_t& candCount,
     uint8_t maxCands
 ) {
     if (candCount >= maxCands || !header || !nodes || !edges) return;
+
+    // 1. Lightweight typo recovery for exact transposition of last two digits or accidental duplicate tap
+    int strokeLen = currentDepth + 1;
+    if (strokeLen >= 3 && strokeLen <= static_cast<int>(MAX_STROKE_DEPTH)) {
+        int fullDigits[MAX_STROKE_DEPTH];
+        for (int i = 0; i < currentDepth; ++i) {
+            fullDigits[i] = history[i].digit;
+        }
+        fullDigits[currentDepth] = digit;
+
+        // 1a. Last-two-digit transposition
+        if (fullDigits[strokeLen - 2] != fullDigits[strokeLen - 1] && candCount < maxCands) {
+            int swapped[MAX_STROKE_DEPTH];
+            std::memcpy(swapped, fullDigits, static_cast<size_t>(strokeLen) * sizeof(int));
+            std::swap(swapped[strokeLen - 2], swapped[strokeLen - 1]);
+            probeExactDigitSequence(swapped, strokeLen, 1.8f, outCands, candCount, maxCands);
+        }
+
+        // 1b. Single accidental double-tap collapse
+        for (int i = 1; i < strokeLen && candCount < maxCands; ++i) {
+            if (fullDigits[i] != fullDigits[i - 1]) continue;
+            int collapsed[MAX_STROKE_DEPTH];
+            int cLen = 0;
+            for (int j = 0; j < strokeLen; ++j) {
+                if (j == i) continue;
+                collapsed[cLen++] = fullDigits[j];
+            }
+            probeExactDigitSequence(collapsed, cLen, 1.6f, outCands, candCount, maxCands);
+        }
+    }
 
     if (currentDepth > 0) {
         int searchDepth = currentDepth - 1;
@@ -1025,11 +1321,17 @@ void T9SingleEngine::findClosestWords(
                         CandidateWord& cw = outCands[candCount++];
                         cw.length = lw.length;
                         cw.frequency = approxRawFreq(lw.log_freq);
-                        float spatialAdj = scorer.calculateLogLikelihood(targetDigit, touchX, touchY, config.touch_variance_sigma);
+                        float spatialAdj = normalizeSpatialScore(
+                            scorer.calculateLogLikelihood(targetDigit, touchX, touchY, config.touch_variance_sigma),
+                            currentDepth + 1
+                        );
                         cw.score = (activeWeightSpatial() * spatialAdj) + (static_cast<float>(lw.log_freq) / LOG_FREQ_SCALE) - basePenalty;
                         std::memcpy(cw.word, wordStr, lw.length + 1);
                     }
-                    float spatialAdj = scorer.calculateLogLikelihood(targetDigit, touchX, touchY, config.touch_variance_sigma);
+                    float spatialAdj = normalizeSpatialScore(
+                        scorer.calculateLogLikelihood(targetDigit, touchX, touchY, config.touch_variance_sigma),
+                        currentDepth + 1
+                    );
                     uint64_t nowSec = static_cast<uint64_t>(std::time(nullptr));
                     collectBestCompletions(e.target_node, (activeWeightSpatial() * spatialAdj) - basePenalty, config, nowSec, outCands, candCount, maxCands);
                 }
@@ -1084,6 +1386,31 @@ void DawgEngine::reset() {
     std::memset(mergedHistory, 0, sizeof(mergedHistory));
 }
 
+void DawgEngine::resetLanguagePrior() {
+    adaptiveSecondaryPenalty = SECONDARY_LANG_PENALTY;
+}
+
+void DawgEngine::updateLanguagePriorFromCommit(const char* word, bool isSentenceEnd) {
+    if (isSentenceEnd) {
+        adaptiveSecondaryPenalty = SECONDARY_LANG_PENALTY;
+        return;
+    }
+    if (!word || word[0] == '\0' || !secondary.isLoaded()) {
+        return;
+    }
+    float pLog = primary.lookupExactWordLogFreq(word);
+    float sLog = secondary.lookupExactWordLogFreq(word);
+    if (sLog >= 0.0f && (pLog < 0.0f || sLog >= pLog + 0.8f)) {
+        // Strong evidence of secondary language / code-switching: relax penalty
+        adaptiveSecondaryPenalty = std::clamp(0.55f * adaptiveSecondaryPenalty + 0.45f * 0.20f, 0.20f, 0.78f);
+    } else if (pLog >= 0.0f && (sLog < 0.0f || pLog >= sLog + 0.8f)) {
+        // Strong evidence of primary language: tighten penalty against foreign noise
+        adaptiveSecondaryPenalty = std::clamp(0.65f * adaptiveSecondaryPenalty + 0.35f * 0.78f, 0.20f, 0.78f);
+    } else {
+        adaptiveSecondaryPenalty = 0.80f * adaptiveSecondaryPenalty + 0.20f * SECONDARY_LANG_PENALTY;
+    }
+}
+
 void DawgEngine::setDynamicStore(const DynamicStore* store) {
     primary.setDynamicStore(store);
     secondary.setDynamicStore(store);
@@ -1097,9 +1424,21 @@ void DawgEngine::setSecondaryNgramEngine(const NgramEngine* ngram) {
     secondary.setNgramEngine(ngram);
 }
 
+void DawgEngine::setTrigramEngine(const TrigramEngine* trigram) {
+    primary.setTrigramEngine(trigram);
+}
+
+void DawgEngine::setSecondaryTrigramEngine(const TrigramEngine* trigram) {
+    secondary.setTrigramEngine(trigram);
+}
+
 void DawgEngine::setContextWord(const char* prevWord) {
-    primary.setContextWord(prevWord);
-    secondary.setContextWord(prevWord);
+    setContextWords(nullptr, prevWord);
+}
+
+void DawgEngine::setContextWords(const char* prev2Word, const char* prev1Word) {
+    primary.setContextWords(prev2Word, prev1Word);
+    secondary.setContextWords(prev2Word, prev1Word);
 }
 
 bool DawgEngine::pushStroke(int digit, float touchX, float touchY, const SpatialScorer& scorer, const NativeConfig& config) {
@@ -1120,7 +1459,7 @@ bool DawgEngine::pushStroke(int digit, float touchX, float touchY, const Spatial
             ms.count = mergeCandidateLists(
                 primary.getCandidates(), primary.getCandidateCount(),
                 secondary.getCandidates(), secondary.getCandidateCount(),
-                SECONDARY_LANG_PENALTY,
+                adaptiveSecondaryPenalty,
                 ms.candidates, static_cast<uint8_t>(MAX_CANDIDATES)
             );
         } else {
@@ -1171,32 +1510,53 @@ int DawgEngine::serializeCandidates(uint8_t* outBuffer, int maxBytes) const {
     return serializeCandidateArray(getCandidates(), getCandidateCount(), outBuffer, maxBytes);
 }
 
+void DawgEngine::recordCommittedCandidate(int index, SpatialScorer& scorer) const {
+    if (index < 0) return;
+    uint8_t count = getCandidateCount();
+    if (index >= static_cast<int>(count)) return;
+    const CandidateWord* cands = getCandidates();
+    if (!cands) return;
+    primary.recordCommittedWord(cands[index].word, scorer);
+}
+
 int DawgEngine::getNextWordCandidates(const char* prevWord, const NativeConfig& config,
                                       CandidateWord* outCands, int maxCands) const {
-    if (!prevWord || prevWord[0] == '\0' || !outCands || maxCands <= 0) return 0;
+    return getNextWordCandidates(nullptr, prevWord, config, outCands, maxCands);
+}
+
+int DawgEngine::getNextWordCandidates(const char* prev2Word, const char* prev1Word,
+                                      const NativeConfig& config,
+                                      CandidateWord* outCands, int maxCands) const {
+    if (!prev1Word || prev1Word[0] == '\0' || !outCands || maxCands <= 0) return 0;
 
     if (config.bilingual_enabled == 0 || !secondary.isLoaded()) {
-        return primary.getNextWordCandidates(prevWord, config, outCands, maxCands);
+        return primary.getNextWordCandidates(prev2Word, prev1Word, config, outCands, maxCands);
     }
 
     CandidateWord priCands[MAX_CANDIDATES];
     CandidateWord secCands[MAX_CANDIDATES];
-    int priCount = primary.getNextWordCandidates(prevWord, config, priCands, static_cast<int>(MAX_CANDIDATES));
-    int secCount = secondary.getNextWordCandidates(prevWord, config, secCands, static_cast<int>(MAX_CANDIDATES));
+    int priCount = primary.getNextWordCandidates(prev2Word, prev1Word, config, priCands, static_cast<int>(MAX_CANDIDATES));
+    int secCount = secondary.getNextWordCandidates(prev2Word, prev1Word, config, secCands, static_cast<int>(MAX_CANDIDATES));
 
     uint8_t limit = static_cast<uint8_t>(std::min<int>(maxCands, static_cast<int>(MAX_CANDIDATES)));
     return static_cast<int>(mergeCandidateLists(
         priCands, static_cast<uint8_t>(priCount),
         secCands, static_cast<uint8_t>(secCount),
-        SECONDARY_LANG_PENALTY,
+        adaptiveSecondaryPenalty,
         outCands, limit
     ));
 }
 
 int DawgEngine::serializeNextWordCandidates(const char* prevWord, const NativeConfig& config,
                                             uint8_t* outBuffer, int maxBytes) const {
+    return serializeNextWordCandidates(nullptr, prevWord, config, outBuffer, maxBytes);
+}
+
+int DawgEngine::serializeNextWordCandidates(const char* prev2Word, const char* prev1Word,
+                                            const NativeConfig& config,
+                                            uint8_t* outBuffer, int maxBytes) const {
     if (!outBuffer || maxBytes < 1) return 0;
     CandidateWord cands[MAX_CANDIDATES];
-    int count = getNextWordCandidates(prevWord, config, cands, static_cast<int>(MAX_CANDIDATES));
+    int count = getNextWordCandidates(prev2Word, prev1Word, config, cands, static_cast<int>(MAX_CANDIDATES));
     return serializeCandidateArray(cands, static_cast<uint8_t>(count), outBuffer, maxBytes);
 }

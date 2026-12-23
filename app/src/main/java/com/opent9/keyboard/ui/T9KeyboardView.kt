@@ -182,8 +182,18 @@ open class T9KeyboardView @JvmOverloads constructor(
             updateThemeFromConfiguration(resources.configuration)
         }
 
+    private val accessibilityHelper = KeyboardAccessibilityHelper(
+        host = this,
+        keyAtlas = keyAtlas,
+        isT9Mode = { isT9Mode },
+        onKeyClick = { key -> onKeyTap(key, key.centerX, key.centerY) },
+        onPillClick = { onPillTap() },
+        onPanelKeyClick = { panelKey -> onLandscapePanelKeyTap(panelKey) }
+    )
+
     init {
         isHapticFeedbackEnabled = true
+        androidx.core.view.ViewCompat.setAccessibilityDelegate(this, accessibilityHelper)
         updateThemeFromConfiguration(resources.configuration)
     }
 
@@ -517,6 +527,21 @@ open class T9KeyboardView @JvmOverloads constructor(
     }
 
 
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        if (accessibilityHelper.dispatchHoverEvent(event)) return true
+        return super.dispatchHoverEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (accessibilityHelper.dispatchKeyEvent(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        accessibilityHelper.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         return gestureTracker.onTouchEvent(event) { touchX ->

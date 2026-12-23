@@ -34,9 +34,11 @@ object NativeEngineBridge {
     )
     external fun nativeLoadLexiconFd(langCode: String, fd: Int, offset: Long, length: Long): Boolean
     external fun nativeLoadNgramFd(langCode: String, fd: Int, offset: Long, length: Long): Boolean
+    external fun nativeLoadTrigramFd(langCode: String, fd: Int, offset: Long, length: Long): Boolean
     external fun nativeSwitchLanguage(langCode: String): Boolean
     external fun nativeGetActiveLanguage(): String
     external fun nativeUpdateKeyGeometry(digit: Int, cx: Float, cy: Float)
+    external fun nativeRecordCommittedCandidate(index: Int)
 
     external fun nativePushStroke(digit: Int, touchX: Float, touchY: Float): Boolean
     external fun nativePopStroke(): Boolean
@@ -52,21 +54,31 @@ object NativeEngineBridge {
     external fun nativeSyncAudioConfig(enabled: Boolean, volume: Float, style: Int)
     external fun nativeStartAudio()
     external fun nativeStopAudio()
+    external fun nativeStopAudioIfIdle(): Boolean
     external fun nativeRecordUsage(word: String, nowSec: Long)
     external fun nativeRecordUsageWeighted(word: String, nowSec: Long, weight: Int)
     external fun nativeGetWordUsageCount(word: String): Int
     external fun nativeRemoveWord(word: String): Boolean
+    external fun nativeAddWord(word: String, freq: Int, nowSec: Long): Boolean
+    external fun nativeGetUserDictionaryWords(buffer: ByteBuffer, maxBytes: Int): Int
     external fun nativeResetUserDictionary()
     external fun nativeIsWordDeleted(word: String): Boolean
     external fun nativeFlushDynamicStore(): Boolean
     external fun nativeSetContextWord(prevWord: String?)
+    external fun nativeSetContextWords(prev2Word: String?, prev1Word: String?)
+    external fun nativeNotifyCommittedWordLanguage(word: String?, isSentenceEnd: Boolean)
     external fun nativeRecordBigram(prevWord: String, nextWord: String, nowSec: Long)
     external fun nativeGetNextWordCandidates(prevWord: String, buffer: ByteBuffer, maxBytes: Int): Int
+    external fun nativeGetNextWordCandidates2(prev2Word: String?, prev1Word: String, buffer: ByteBuffer, maxBytes: Int): Int
     external fun nativeSyncBilingualMode(enabled: Boolean)
 
     private val fallbackDeletedWords = HashSet<String>()
     private val fallbackUsageCounts = HashMap<String, Int>()
+    private val fallbackCustomWords = LinkedHashMap<String, Int>()
     private val fallbackBigrams = HashMap<String, LinkedHashMap<String, Int>>()
+    private val userDictBuffer: ByteBuffer = ByteBuffer.allocateDirect(64 * 1024)
+
+    data class UserDictionaryEntry(val word: String, val baseFreq: Int)
 
     fun initEngine(dbPath: String): Boolean {
         if (!isNativeLoaded) return true
@@ -98,9 +110,25 @@ object NativeEngineBridge {
         isImeWindowVisible = visible
     }
 
+    private val audioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "OpenT9-Audio").apply { isDaemon = true }
+    }
+
+    fun runAudioOpAsync(block: () -> Unit) {
+        if (isNativeLoaded) {
+            audioExecutor.execute(block)
+        } else {
+            block()
+        }
+    }
+
     fun startAudio() {
         if (!isNativeLoaded) return
         nativeStartAudio()
+    }
+
+    fun startAudioAsync() {
+        runAudioOpAsync { startAudio() }
     }
 
     fun stopAudio() {
@@ -108,10 +136,27 @@ object NativeEngineBridge {
         nativeStopAudio()
     }
 
+    fun stopAudioAsync() {
+        runAudioOpAsync { stopAudio() }
+    }
+
     fun stopAudioIfImeHidden() {
         if (!isImeWindowVisible) {
             stopAudio()
         }
+    }
+
+    fun stopAudioIfImeHiddenAsync() {
+        runAudioOpAsync { stopAudioIfImeHidden() }
+    }
+
+    fun stopAudioIfIdle(): Boolean {
+        if (!isNativeLoaded) return false
+        return nativeStopAudioIfIdle()
+    }
+
+    fun stopAudioIfIdleAsync() {
+        runAudioOpAsync { stopAudioIfIdle() }
     }
 
     fun loadLexiconFd(langCode: String, fd: Int, offset: Long, length: Long): Boolean {
@@ -122,6 +167,11 @@ object NativeEngineBridge {
     fun loadNgramFd(langCode: String, fd: Int, offset: Long, length: Long): Boolean {
         if (!isNativeLoaded) return true
         return nativeLoadNgramFd(langCode, fd, offset, length)
+    }
+
+    fun loadTrigramFd(langCode: String, fd: Int, offset: Long, length: Long): Boolean {
+        if (!isNativeLoaded) return true
+        return nativeLoadTrigramFd(langCode, fd, offset, length)
     }
 
     private var fallbackLanguage = "ID"
@@ -140,6 +190,11 @@ object NativeEngineBridge {
     fun updateKeyGeometry(digit: Int, cx: Float, cy: Float) {
         if (!isNativeLoaded) return
         nativeUpdateKeyGeometry(digit, cx, cy)
+    }
+
+    fun recordCommittedCandidate(index: Int) {
+        if (!isNativeLoaded || index < 0) return
+        nativeRecordCommittedCandidate(index)
     }
 
     fun pushStroke(digit: Int, touchX: Float, touchY: Float): Boolean {
@@ -221,9 +276,53 @@ object NativeEngineBridge {
     }
 
     fun removeWord(word: String): Boolean {
-        fallbackDeletedWords.add(word.lowercase())
+        val lower = word.lowercase()
+        fallbackDeletedWords.add(lower)
+        fallbackCustomWords.remove(lower)
         if (!isNativeLoaded) return true
         return nativeRemoveWord(word)
+    }
+
+    fun addUserWord(word: String, freq: Int = 500, nowSec: Long = System.currentTimeMillis() / 1000L): Boolean {
+        val canonical = word.trim().lowercase()
+        if (canonical.isEmpty()) return false
+        val safeFreq = freq.coerceAtLeast(1)
+        fallbackDeletedWords.remove(canonical)
+        fallbackCustomWords[canonical] = safeFreq
+        if (!isNativeLoaded) return true
+        return nativeAddWord(canonical, safeFreq, nowSec)
+    }
+
+    fun getUserDictionaryWords(): List<UserDictionaryEntry> {
+        if (!isNativeLoaded) {
+            return fallbackCustomWords.entries
+                .map { UserDictionaryEntry(it.key, it.value) }
+                .sortedBy { it.word }
+        }
+        synchronized(userDictBuffer) {
+            userDictBuffer.clear()
+            val bytesWritten = nativeGetUserDictionaryWords(userDictBuffer, userDictBuffer.capacity())
+            return parseUserDictionaryBuffer(userDictBuffer, bytesWritten)
+        }
+    }
+
+    internal fun parseUserDictionaryBuffer(buffer: ByteBuffer, bytesWritten: Int): List<UserDictionaryEntry> {
+        if (bytesWritten < 4 || bytesWritten > buffer.capacity()) return emptyList()
+        buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buffer.position(0)
+        val count = buffer.int
+        if (count <= 0) return emptyList()
+        val result = ArrayList<UserDictionaryEntry>(count.coerceAtMost(4096))
+        for (i in 0 until count) {
+            if (buffer.position() >= bytesWritten) break
+            val len = buffer.get().toInt() and 0xFF
+            if (buffer.position() + len + 4 > bytesWritten) break
+            val target = if (len <= scratchBytes.size) scratchBytes else ByteArray(len)
+            buffer.get(target, 0, len)
+            val freq = buffer.int
+            result.add(UserDictionaryEntry(String(target, 0, len, Charsets.UTF_8), freq))
+        }
+        return result.sortedBy { it.word }
     }
 
     fun isWordDeleted(word: String): Boolean {
@@ -236,6 +335,7 @@ object NativeEngineBridge {
     fun resetUserDictionary() {
         fallbackDeletedWords.clear()
         fallbackUsageCounts.clear()
+        fallbackCustomWords.clear()
         fallbackBigrams.clear()
         if (!isNativeLoaded) return
         nativeResetUserDictionary()
@@ -261,6 +361,16 @@ object NativeEngineBridge {
         nativeSetContextWord(prevWord)
     }
 
+    fun setContextWords(prev2Word: String?, prev1Word: String?) {
+        if (!isNativeLoaded) return
+        nativeSetContextWords(prev2Word, prev1Word)
+    }
+
+    fun notifyCommittedWordLanguage(word: String?, isSentenceEnd: Boolean) {
+        if (!isNativeLoaded) return
+        nativeNotifyCommittedWordLanguage(word, isSentenceEnd)
+    }
+
     fun recordBigram(prevWord: String, nextWord: String, nowSec: Long) {
         val prevCanon = prevWord.lowercase().replace("'", "").replace("-", "")
         if (prevCanon.isNotEmpty() && nextWord.isNotEmpty()) {
@@ -271,10 +381,12 @@ object NativeEngineBridge {
         nativeRecordBigram(prevWord, nextWord, nowSec)
     }
 
-    fun getNextWordCandidates(prevWord: String): List<String> {
-        if (prevWord.isBlank()) return emptyList()
+    fun getNextWordCandidates(prevWord: String): List<String> = getNextWordCandidates(null, prevWord)
+
+    fun getNextWordCandidates(prev2Word: String?, prev1Word: String): List<String> {
+        if (prev1Word.isBlank()) return emptyList()
         if (!isNativeLoaded) {
-            val prevCanon = prevWord.lowercase().replace("'", "").replace("-", "")
+            val prevCanon = prev1Word.lowercase().replace("'", "").replace("-", "")
             val map = fallbackBigrams[prevCanon] ?: return emptyList()
             return map.entries
                 .sortedByDescending { it.value }
@@ -284,7 +396,11 @@ object NativeEngineBridge {
         }
         synchronized(candidateBuffer) {
             candidateBuffer.clear()
-            val bytesWritten = nativeGetNextWordCandidates(prevWord, candidateBuffer, candidateBuffer.capacity())
+            val bytesWritten = if (prev2Word.isNullOrBlank()) {
+                nativeGetNextWordCandidates(prev1Word, candidateBuffer, candidateBuffer.capacity())
+            } else {
+                nativeGetNextWordCandidates2(prev2Word, prev1Word, candidateBuffer, candidateBuffer.capacity())
+            }
             return parseCandidatesFromBuffer(candidateBuffer, bytesWritten)
         }
     }

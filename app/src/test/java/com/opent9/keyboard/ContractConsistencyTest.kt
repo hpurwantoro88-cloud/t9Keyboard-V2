@@ -108,4 +108,69 @@ class ContractConsistencyTest {
         assertTrue(emojiAtlas.recentEmojis.isNotEmpty())
         assertTrue(emojiAtlas.recentEmojis.all { it.isNotBlank() })
     }
+
+    @Test
+    fun testIndonesianLocalizationParityWithDefaultResources() {
+        val enStrings = Regex("""<string name="([^"]+)">""")
+            .findAll(File("src/main/res/values/strings.xml").readText())
+            .map { it.groupValues[1] }.toSet()
+        val idStrings = Regex("""<string name="([^"]+)">""")
+            .findAll(File("src/main/res/values-in/strings.xml").readText())
+            .map { it.groupValues[1] }.toSet()
+        val missingStrings = enStrings - idStrings
+        assertTrue("Missing values-in/strings.xml keys: $missingStrings", missingStrings.isEmpty())
+
+        val enArrays = Regex("""<string-array name="([^"]+)">""")
+            .findAll(File("src/main/res/values/arrays.xml").readText())
+            .map { it.groupValues[1] }.toSet()
+        val idArrays = Regex("""<string-array name="([^"]+)">""")
+            .findAll(File("src/main/res/values-in/arrays.xml").readText())
+            .map { it.groupValues[1] }.toSet()
+        val missingArrays = enArrays - idArrays
+        assertTrue("Missing values-in/arrays.xml keys: $missingArrays", missingArrays.isEmpty())
+    }
+
+    @Test
+    fun testUserDictionaryBufferDecodingAndTrigramContextExtraction() {
+        val buf = java.nio.ByteBuffer.allocateDirect(128).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(2)
+        val w1 = "kopi".toByteArray(Charsets.UTF_8)
+        buf.put(w1.size.toByte()).put(w1).putInt(420)
+        val w2 = "susu".toByteArray(Charsets.UTF_8)
+        buf.put(w2.size.toByte()).put(w2).putInt(300)
+        val entries = com.opent9.keyboard.jni.NativeEngineBridge.parseUserDictionaryBuffer(buf, buf.position())
+        assertEquals(2, entries.size)
+        assertEquals("kopi", entries[0].word)
+        assertEquals(420, entries[0].baseFreq)
+        assertEquals("susu", entries[1].word)
+        assertEquals(300, entries[1].baseFreq)
+
+        val ctx = com.opent9.keyboard.prediction.PredictionContextHelper.extractFromText("thank you ")
+        assertEquals("thank", ctx.prev2Word)
+        assertEquals("you", ctx.prevWord)
+        assertTrue(ctx.hasTrailingSpace)
+
+        val afterPeriod = com.opent9.keyboard.prediction.PredictionContextHelper.extractFromText("Hello. World ")
+        assertEquals(null, afterPeriod.prev2Word)
+        assertEquals("World", afterPeriod.prevWord)
+    }
+
+    @Test
+    fun testKeyboardAccessibilityHelperExposesActiveVirtualViews() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val view = com.opent9.keyboard.ui.T9KeyboardView(context)
+        view.layout(0, 0, 1080, 780)
+        val helper = com.opent9.keyboard.ui.KeyboardAccessibilityHelper(
+            host = view,
+            keyAtlas = view.keyAtlas,
+            isT9Mode = { true },
+            onKeyClick = {},
+            onPillClick = {},
+            onPanelKeyClick = {}
+        )
+        val ids = mutableListOf<Int>()
+        helper.collectVisibleVirtualViews(ids)
+        assertTrue("Pill virtual node should be exposed", ids.contains(com.opent9.keyboard.ui.KeyboardAccessibilityHelper.PILL_VIRTUAL_ID))
+        assertTrue("Active Page 0 keys should be exposed", ids.count { it >= com.opent9.keyboard.ui.KeyboardAccessibilityHelper.KEY_ID_BASE } >= 15)
+    }
 }

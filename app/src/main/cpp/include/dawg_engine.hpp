@@ -5,6 +5,7 @@
 #include "native_config.hpp"
 #include "ngram_engine.hpp"
 #include "spatial_scoring.hpp"
+#include "trigram_engine.hpp"
 
 // Naturally aligned (4-byte/16-byte) OPENT9D2 T9-Digit-Indexed Minimal DAFSA structures
 struct DawgHeaderV2 {
@@ -97,13 +98,20 @@ public:
     uint8_t getCandidateCount() const;
     const CandidateWord* getCandidates() const;
     int getDepth() const { return currentDepth; }
+    void recordCommittedWord(const char* word, SpatialScorer& scorer) const;
 
     void setDynamicStore(const DynamicStore* store) { dynamicStore = store; }
     void setNgramEngine(const NgramEngine* ngram);
+    void setTrigramEngine(const TrigramEngine* trigram);
     void setContextWord(const char* prevWord);
+    void setContextWords(const char* prev2Word, const char* prev1Word);
 
     int getNextWordCandidates(const char* prevWord, const NativeConfig& config,
                               CandidateWord* outCands, int maxCands) const;
+    int getNextWordCandidates(const char* prev2Word, const char* prev1Word,
+                              const NativeConfig& config,
+                              CandidateWord* outCands, int maxCands) const;
+    float lookupExactWordLogFreq(const char* word) const;
 
 private:
     const DawgHeaderV2* header = nullptr;
@@ -121,8 +129,11 @@ private:
 
     const DynamicStore* dynamicStore = nullptr;
     const NgramEngine* ngramEngine = nullptr;
+    const TrigramEngine* trigramEngine = nullptr;
+    char activeContextPrev2[MAX_WORD_CHARS]{};
     char activeContextWord[MAX_WORD_CHARS]{};
     uint32_t activeContextBucket = NgramEngine::INVALID_BUCKET;
+    uint32_t activeTrigramBucket = TrigramEngine::INVALID_BUCKET;
 
     int currentDepth = 0;
     StrokeState history[MAX_STROKE_DEPTH];
@@ -137,6 +148,9 @@ private:
     void findClosestWords(int digit, float touchX, float touchY, const SpatialScorer& scorer,
                           const NativeConfig& config, CandidateWord* outCands, uint8_t& candCount,
                           uint8_t maxCands);
+    void probeExactDigitSequence(const int* seq, int seqLen, float basePenalty,
+                                 CandidateWord* outCands, uint8_t& candCount,
+                                 uint8_t maxCands) const;
 };
 
 /**
@@ -160,15 +174,29 @@ public:
     uint8_t getCandidateCount() const;
     const CandidateWord* getCandidates() const;
     int serializeCandidates(uint8_t* outBuffer, int maxBytes) const;
+    void recordCommittedCandidate(int index, SpatialScorer& scorer) const;
 
     void setDynamicStore(const DynamicStore* store);
     void setNgramEngine(const NgramEngine* ngram);
     void setSecondaryNgramEngine(const NgramEngine* ngram);
+    void setTrigramEngine(const TrigramEngine* trigram);
+    void setSecondaryTrigramEngine(const TrigramEngine* trigram);
     void setContextWord(const char* prevWord);
+    void setContextWords(const char* prev2Word, const char* prev1Word);
+
+    void updateLanguagePriorFromCommit(const char* word, bool isSentenceEnd);
+    void resetLanguagePrior();
+    float getEffectiveSecondaryPenalty() const { return adaptiveSecondaryPenalty; }
 
     int getNextWordCandidates(const char* prevWord, const NativeConfig& config,
                               CandidateWord* outCands, int maxCands) const;
+    int getNextWordCandidates(const char* prev2Word, const char* prev1Word,
+                              const NativeConfig& config,
+                              CandidateWord* outCands, int maxCands) const;
     int serializeNextWordCandidates(const char* prevWord, const NativeConfig& config,
+                                    uint8_t* outBuffer, int maxBytes) const;
+    int serializeNextWordCandidates(const char* prev2Word, const char* prev1Word,
+                                    const NativeConfig& config,
                                     uint8_t* outBuffer, int maxBytes) const;
 
     int getDepth() const { return primary.getDepth(); }
@@ -183,4 +211,5 @@ private:
     T9SingleEngine primary;
     T9SingleEngine secondary;
     MergedStrokeState mergedHistory[MAX_STROKE_DEPTH];
+    float adaptiveSecondaryPenalty = SECONDARY_LANG_PENALTY;
 };

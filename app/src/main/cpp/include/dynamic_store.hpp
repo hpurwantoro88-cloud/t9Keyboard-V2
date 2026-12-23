@@ -50,6 +50,7 @@ public:
     struct DynamicMatch {
         char word[MAX_STORE_WORD_LEN];
         uint8_t length;
+        uint32_t base_freq;
         uint32_t effective_freq;
         uint32_t hit_count;
         uint64_t last_used_timestamp;

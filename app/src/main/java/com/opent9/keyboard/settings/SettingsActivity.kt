@@ -106,16 +106,22 @@ class SettingsFragment : PreferenceFragmentCompat() {
             true
         }
 
+        findPreference<Preference>("manage_user_dictionary")?.setOnPreferenceClickListener {
+            val intent = android.content.Intent(requireContext(), UserDictionaryActivity::class.java)
+            startActivity(intent)
+            true
+        }
+
         findPreference<Preference>("reset_user_dictionary")?.setOnPreferenceClickListener {
             context?.let { ctx ->
                 AlertDialog.Builder(ctx)
-                    .setTitle("Reset User Dictionary")
-                    .setMessage("Are you sure you want to clear all learned custom words and personal frequencies?")
-                    .setPositiveButton("Reset") { _, _ ->
+                    .setTitle(R.string.reset_dict_dialog_title)
+                    .setMessage(R.string.reset_dict_dialog_message)
+                    .setPositiveButton(R.string.btn_reset) { _, _ ->
                         LearnedWordsRepository(ctx).clearAll()
-                        Toast.makeText(ctx, "User dictionary cleared", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, R.string.toast_dict_cleared, Toast.LENGTH_SHORT).show()
                     }
-                    .setNegativeButton("Cancel", null)
+                    .setNegativeButton(R.string.dialog_cancel, null)
                     .show()
             }
             true
@@ -124,18 +130,10 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
     override fun onStop() {
         super.onStop()
-        if (NativeEngineBridge.isNativeLoaded) {
-            audioExecutor.execute { NativeEngineBridge.stopAudioIfImeHidden() }
-        } else {
-            NativeEngineBridge.stopAudioIfImeHidden()
-        }
+        NativeEngineBridge.stopAudioIfImeHiddenAsync()
     }
 
     companion object {
-        private val audioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "OpenT9-AudioPreview").apply { isDaemon = true }
-        }
-
         internal fun applyAudioPreferenceChange(
             enabled: Boolean,
             volume: Float,
@@ -157,7 +155,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
                 }
             }
             if (runAsync) {
-                audioExecutor.execute(action)
+                NativeEngineBridge.runAudioOpAsync(action)
             } else {
                 action()
             }

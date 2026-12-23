@@ -11,7 +11,8 @@ object PredictionContextHelper {
     data class ContextInfo(
         val prevWord: String?,
         val hasTrailingSpace: Boolean,
-        val isSentenceStart: Boolean
+        val isSentenceStart: Boolean,
+        val prev2Word: String? = null
     )
 
     fun extractContext(ic: InputConnection?): ContextInfo {
@@ -61,11 +62,33 @@ object PredictionContextHelper {
         }
         val rawToken = textBeforeCursor.substring(start + 1, end + 1)
         val cleaned = cleanWordToken(rawToken)
-        return if (cleaned.isNotEmpty()) {
-            ContextInfo(prevWord = cleaned, hasTrailingSpace = true, isSentenceStart = false)
-        } else {
-            ContextInfo(prevWord = null, hasTrailingSpace = true, isSentenceStart = false)
+        if (cleaned.isEmpty()) {
+            return ContextInfo(prevWord = null, hasTrailingSpace = true, isSentenceStart = false)
         }
+
+        var end2 = start
+        while (end2 >= 0 && textBeforeCursor[end2].isWhitespace()) {
+            end2--
+        }
+        val prev2Cleaned = if (end2 >= 0) {
+            var p2 = end2
+            while (p2 >= 0 && textBeforeCursor[p2] in CLOSING_DELIMITERS) {
+                p2--
+            }
+            if (p2 >= 0 && (textBeforeCursor[p2] == '.' || textBeforeCursor[p2] == '!' || textBeforeCursor[p2] == '?')) {
+                null
+            } else {
+                var start2 = end2
+                while (start2 >= 0 && !textBeforeCursor[start2].isWhitespace()) {
+                    start2--
+                }
+                cleanWordToken(textBeforeCursor.substring(start2 + 1, end2 + 1)).ifEmpty { null }
+            }
+        } else {
+            null
+        }
+
+        return ContextInfo(prevWord = cleaned, hasTrailingSpace = true, isSentenceStart = false, prev2Word = prev2Cleaned)
     }
 
     private fun cleanWordToken(token: String): String {

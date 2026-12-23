@@ -41,6 +41,12 @@
             android:label="@string/rearrange_title"
             android:theme="@style/Theme.AppCompat.DayNight" />
 
+        <activity
+            android:name=".settings.UserDictionaryActivity"
+            android:exported="false"
+            android:label="@string/user_dict_title"
+            android:theme="@style/Theme.AppCompat.DayNight" />
+
     </application>
 
 </manifest>

@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.os.IBinder
 import android.view.WindowManager
+import com.opent9.keyboard.R
 
 /**
  * Helper to display input-method overlay dialogs attached to the keyboard window token.
@@ -18,12 +19,12 @@ object CandidateDialogHelper {
     ) {
         try {
             val builder = AlertDialog.Builder(context, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Remove suggestion?")
-                .setMessage("Do you want to remove \"$word\" from suggestions?")
-                .setPositiveButton("Remove") { _, _ ->
+                .setTitle(R.string.remove_suggestion_title)
+                .setMessage(context.getString(R.string.remove_suggestion_message, word))
+                .setPositiveButton(R.string.btn_remove) { _, _ ->
                     onConfirmRemove(word)
                 }
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(R.string.dialog_cancel, null)
 
             val dialog = builder.create()
             dialog.window?.let { window ->

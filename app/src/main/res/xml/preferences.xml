@@ -139,6 +139,7 @@
         <ListPreference
             app:key="startup_language"
             app:title="@string/pref_startup_language"
+            app:summary="@string/pref_startup_language_summary"
             app:entries="@array/pref_language_entries"
             app:entryValues="@array/pref_language_values"
             app:defaultValue="ID"
@@ -159,6 +160,10 @@
             app:entryValues="@array/pref_decay_values"
             app:defaultValue="30"
             app:useSimpleSummaryProvider="true" />
+        <Preference
+            app:key="manage_user_dictionary"
+            app:title="@string/pref_manage_dict"
+            app:summary="@string/pref_manage_dict_summary" />
         <Preference
             app:key="reset_user_dictionary"
             app:title="@string/pref_reset_dict"

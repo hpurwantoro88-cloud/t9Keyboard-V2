@@ -1,7 +1,40 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+fun loadLocalEnv(envFile: java.io.File): Properties {
+    val props = Properties()
+    if (envFile.exists()) {
+        envFile.forEachLine { raw ->
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("#")) return@forEachLine
+            val eqIdx = line.indexOf('=')
+            if (eqIdx <= 0) return@forEachLine
+            val key = line.substring(0, eqIdx).trim()
+            val value = line.substring(eqIdx + 1).trim().removeSurrounding("\"").removeSurrounding("'")
+            if (key.isNotEmpty()) props[key] = value
+        }
+    }
+    return props
+}
+
+val localEnv = loadLocalEnv(rootProject.file(".env"))
+fun resolveEnv(name: String): String? =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: localEnv.getProperty(name)?.takeIf { it.isNotBlank() }
+
+val releaseKeystorePath = resolveEnv("OPENT9_KEYSTORE_PATH")
+val releaseKeystorePassword = resolveEnv("OPENT9_KEYSTORE_PASSWORD")
+val releaseKeyAlias = resolveEnv("OPENT9_KEY_ALIAS")
+val releaseKeyPassword = resolveEnv("OPENT9_KEY_PASSWORD")
+val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
+    !releaseKeystorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank() &&
+    file(releaseKeystorePath).exists()
 
 android {
     namespace = "com.opent9.keyboard"
@@ -12,7 +45,7 @@ android {
         applicationId = "com.opent9.keyboard"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
+        versionCode = 4
         versionName = "3.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -29,10 +62,21 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else null
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -70,6 +114,23 @@ android {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val requestsReleaseArtifact = allTasks.any { task ->
+        task.project == project && (
+            task.name.equals("assembleRelease", ignoreCase = true) ||
+                task.name.equals("bundleRelease", ignoreCase = true) ||
+                task.name.equals("packageRelease", ignoreCase = true) ||
+                task.name.equals("signReleaseBundle", ignoreCase = true)
+            )
+    }
+    if (requestsReleaseArtifact && !hasReleaseSigning) {
+        throw GradleException(
+            "Release signing is not configured. Copy .env.example to .env (or export env vars) " +
+                "with valid OPENT9_KEYSTORE_PATH, OPENT9_KEYSTORE_PASSWORD, OPENT9_KEY_ALIAS, and OPENT9_KEY_PASSWORD."
+        )
     }
 }
 

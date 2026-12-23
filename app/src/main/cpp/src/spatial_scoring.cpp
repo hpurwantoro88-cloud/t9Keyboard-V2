@@ -12,6 +12,11 @@ constexpr float ALPHA_X = 0.22f;
 constexpr float ALPHA_Y = 0.26f;
 constexpr float MIN_SIGMA_SCALE = 0.50f;
 constexpr float MAX_SIGMA_SCALE = 2.00f;
+// Online centroid adaptation (EMA) hyperparameters
+constexpr float EMA_LEARNING_RATE = 0.02f;
+constexpr float EMA_MAX_OFFSET_RATIO = 0.18f;
+constexpr float EMA_OUTLIER_RATIO = 0.65f;
+constexpr float GEOMETRY_RESET_THRESHOLD_PX = 20.0f;
 // Minimum posterior probability P(k | x, y) >= 0.02 (~log10(0.02) = -1.699) to consider a neighbor hypothesis
 constexpr float MIN_NEIGHBOR_LOG10_POSTERIOR = -1.70f;
 constexpr float LN_10 = 2.30258509299f;
@@ -23,11 +28,61 @@ constexpr int VERT_PAIRS[][2] = {{2, 5}, {3, 6}, {4, 7}, {5, 8}, {6, 9}};
 
 void SpatialScorer::updateKeyGeometry(int digit, float cx, float cy) {
     if (digit >= 0 && digit <= 9) {
+        if (hasKeyGeometry(digit) &&
+            (std::fabs(keyCoords[digit].cx - cx) > GEOMETRY_RESET_THRESHOLD_PX ||
+             std::fabs(keyCoords[digit].cy - cy) > GEOMETRY_RESET_THRESHOLD_PX)) {
+            offsetX[digit] = 0.0f;
+            offsetY[digit] = 0.0f;
+            sampleCount[digit] = 0;
+        }
         keyCoords[digit].digit = digit;
         keyCoords[digit].cx = cx;
         keyCoords[digit].cy = cy;
         recomputeKeySpacing();
     }
+}
+
+void SpatialScorer::recordTouchSample(int digit, float touchX, float touchY) {
+    if (digit < 2 || digit > 9 || !hasKeyGeometry(digit)) return;
+    if (touchX == 0.0f && touchY == 0.0f) return;
+    if (keyWidth <= 1.0f || keyHeight <= 1.0f) return;
+
+    float dx = touchX - keyCoords[digit].cx;
+    float dy = touchY - keyCoords[digit].cy;
+    if (std::fabs(dx) > EMA_OUTLIER_RATIO * keyWidth ||
+        std::fabs(dy) > EMA_OUTLIER_RATIO * keyHeight) {
+        return;
+    }
+
+    float maxOffX = EMA_MAX_OFFSET_RATIO * keyWidth;
+    float maxOffY = EMA_MAX_OFFSET_RATIO * keyHeight;
+    offsetX[digit] = std::clamp(
+        (1.0f - EMA_LEARNING_RATE) * offsetX[digit] + EMA_LEARNING_RATE * dx,
+        -maxOffX, maxOffX
+    );
+    offsetY[digit] = std::clamp(
+        (1.0f - EMA_LEARNING_RATE) * offsetY[digit] + EMA_LEARNING_RATE * dy,
+        -maxOffY, maxOffY
+    );
+    sampleCount[digit]++;
+}
+
+void SpatialScorer::resetAdaptation() {
+    for (int d = 0; d <= 9; ++d) {
+        offsetX[d] = 0.0f;
+        offsetY[d] = 0.0f;
+        sampleCount[d] = 0;
+    }
+}
+
+void SpatialScorer::getAdaptedCenter(int digit, float& outCx, float& outCy) const {
+    if (digit < 0 || digit > 9) {
+        outCx = 0.0f;
+        outCy = 0.0f;
+        return;
+    }
+    outCx = keyCoords[digit].cx + offsetX[digit];
+    outCy = keyCoords[digit].cy + offsetY[digit];
 }
 
 bool SpatialScorer::hasKeyGeometry(int digit) const {
@@ -82,8 +137,8 @@ void SpatialScorer::resolveSigmas(float sigma, float& outSigmaX, float& outSigma
 }
 
 float SpatialScorer::rawLogLikelihood(int digit, float touchX, float touchY, float sigmaX, float sigmaY) const {
-    float dx = touchX - keyCoords[digit].cx;
-    float dy = touchY - keyCoords[digit].cy;
+    float dx = touchX - (keyCoords[digit].cx + offsetX[digit]);
+    float dy = touchY - (keyCoords[digit].cy + offsetY[digit]);
     float nx = dx / sigmaX;
     float ny = dy / sigmaY;
     return -0.5f * (nx * nx + ny * ny);

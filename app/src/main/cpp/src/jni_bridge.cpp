@@ -7,6 +7,7 @@
 #include "lexicon_manager.hpp"
 #include "dawg_engine.hpp"
 #include "ngram_engine.hpp"
+#include "trigram_engine.hpp"
 #include "multi_tap_engine.hpp"
 #include "dynamic_store.hpp"
 #include "audio_engine.hpp"
@@ -20,6 +21,8 @@ static SpatialScorer g_scorer;
 static LexiconManager g_lexiconManager;
 static NgramEngine g_ngramEngine;
 static NgramEngine g_secondaryNgramEngine;
+static TrigramEngine g_trigramEngine;
+static TrigramEngine g_secondaryTrigramEngine;
 static DawgEngine g_dawgEngine;
 static MultiTapEngine g_multiTapEngine;
 static DynamicStore g_dynamicStore;
@@ -29,8 +32,12 @@ static std::shared_mutex g_engineMutex;
 static void syncEngineDataLocked() {
     g_ngramEngine.setNgramData(g_lexiconManager.getActiveNgramData(), g_lexiconManager.getActiveNgramSize());
     g_secondaryNgramEngine.setNgramData(g_lexiconManager.getInactiveNgramData(), g_lexiconManager.getInactiveNgramSize());
+    g_trigramEngine.setTrigramData(g_lexiconManager.getActiveTrigramData(), g_lexiconManager.getActiveTrigramSize());
+    g_secondaryTrigramEngine.setTrigramData(g_lexiconManager.getInactiveTrigramData(), g_lexiconManager.getInactiveTrigramSize());
     g_dawgEngine.setNgramEngine(&g_ngramEngine);
     g_dawgEngine.setSecondaryNgramEngine(&g_secondaryNgramEngine);
+    g_dawgEngine.setTrigramEngine(&g_trigramEngine);
+    g_dawgEngine.setSecondaryTrigramEngine(&g_secondaryTrigramEngine);
     if (g_lexiconManager.getActiveData()) {
         g_dawgEngine.setLexiconData(g_lexiconManager.getActiveData(), g_lexiconManager.getActiveSize());
     }
@@ -90,6 +97,12 @@ Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeStopAudio(
 }
 
 JNIEXPORT jboolean JNICALL
+Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeStopAudioIfIdle(
+    JNIEnv* env, jobject thiz) {
+    return g_audioEngine.stopIfIdle() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
 Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeInit(
     JNIEnv* env, jobject thiz, jstring dbPath) {
     const char* path = env->GetStringUTFChars(dbPath, nullptr);
@@ -129,6 +142,19 @@ Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeLoadNgramFd(
 }
 
 JNIEXPORT jboolean JNICALL
+Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeLoadTrigramFd(
+    JNIEnv* env, jobject thiz, jstring langCode, jint fd, jlong offset, jlong length) {
+    const char* lang = env->GetStringUTFChars(langCode, nullptr);
+    std::unique_lock<std::shared_mutex> lock(g_engineMutex);
+    bool ok = g_lexiconManager.loadTrigramFromFd(lang, fd, static_cast<off_t>(offset), static_cast<size_t>(length));
+    if (ok) {
+        syncEngineDataLocked();
+    }
+    env->ReleaseStringUTFChars(langCode, lang);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
 Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeSwitchLanguage(
     JNIEnv* env, jobject thiz, jstring langCode) {
     const char* lang = env->GetStringUTFChars(langCode, nullptr);
@@ -153,6 +179,13 @@ Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeUpdateKeyGeometry(
     JNIEnv* env, jobject thiz, jint digit, jfloat cx, jfloat cy) {
     std::unique_lock<std::shared_mutex> lock(g_engineMutex);
     g_scorer.updateKeyGeometry(digit, cx, cy);
+}
+
+JNIEXPORT void JNICALL
+Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeRecordCommittedCandidate(
+    JNIEnv* env, jobject thiz, jint index) {
+    std::unique_lock<std::shared_mutex> lock(g_engineMutex);
+    g_dawgEngine.recordCommittedCandidate(index, g_scorer);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -289,6 +322,26 @@ Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeRemoveWord(
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeAddWord(
+    JNIEnv* env, jobject thiz, jstring word, jint freq, jlong nowSec) {
+    if (!word) return JNI_FALSE;
+    const char* str = env->GetStringUTFChars(word, nullptr);
+    uint32_t safeFreq = freq > 0 ? static_cast<uint32_t>(freq) : 100u;
+    bool ok = g_dynamicStore.addWord(str, safeFreq, static_cast<uint64_t>(nowSec));
+    env->ReleaseStringUTFChars(word, str);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeGetUserDictionaryWords(
+    JNIEnv* env, jobject thiz, jobject directByteBuffer, jint maxBytes) {
+    if (!directByteBuffer || maxBytes < 4) return 0;
+    uint8_t* buf = static_cast<uint8_t*>(env->GetDirectBufferAddress(directByteBuffer));
+    if (!buf) return 0;
+    return g_dynamicStore.serializeAllWords(buf, maxBytes);
+}
+
 JNIEXPORT void JNICALL
 Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeResetUserDictionary(
     JNIEnv* env, jobject thiz) {
@@ -325,6 +378,26 @@ Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeSetContextWord(
 }
 
 JNIEXPORT void JNICALL
+Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeSetContextWords(
+    JNIEnv* env, jobject thiz, jstring prev2Word, jstring prev1Word) {
+    std::unique_lock<std::shared_mutex> lock(g_engineMutex);
+    const char* p2 = prev2Word ? env->GetStringUTFChars(prev2Word, nullptr) : nullptr;
+    const char* p1 = prev1Word ? env->GetStringUTFChars(prev1Word, nullptr) : nullptr;
+    g_dawgEngine.setContextWords(p2, p1);
+    if (prev2Word) env->ReleaseStringUTFChars(prev2Word, p2);
+    if (prev1Word) env->ReleaseStringUTFChars(prev1Word, p1);
+}
+
+JNIEXPORT void JNICALL
+Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeNotifyCommittedWordLanguage(
+    JNIEnv* env, jobject thiz, jstring word, jboolean isSentenceEnd) {
+    std::unique_lock<std::shared_mutex> lock(g_engineMutex);
+    const char* w = word ? env->GetStringUTFChars(word, nullptr) : nullptr;
+    g_dawgEngine.updateLanguagePriorFromCommit(w, isSentenceEnd == JNI_TRUE);
+    if (word) env->ReleaseStringUTFChars(word, w);
+}
+
+JNIEXPORT void JNICALL
 Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeRecordBigram(
     JNIEnv* env, jobject thiz, jstring prevWord, jstring nextWord, jlong nowSec) {
     if (!prevWord || !nextWord) return;
@@ -345,6 +418,21 @@ Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeGetNextWordCandidates(
     std::shared_lock<std::shared_mutex> lock(g_engineMutex);
     int written = g_dawgEngine.serializeNextWordCandidates(p, g_config, buf, maxBytes);
     env->ReleaseStringUTFChars(prevWord, p);
+    return written;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeGetNextWordCandidates2(
+    JNIEnv* env, jobject thiz, jstring prev2Word, jstring prev1Word, jobject directByteBuffer, jint maxBytes) {
+    if (!prev1Word || !directByteBuffer) return 0;
+    uint8_t* buf = static_cast<uint8_t*>(env->GetDirectBufferAddress(directByteBuffer));
+    if (!buf) return 0;
+    const char* p2 = prev2Word ? env->GetStringUTFChars(prev2Word, nullptr) : nullptr;
+    const char* p1 = env->GetStringUTFChars(prev1Word, nullptr);
+    std::shared_lock<std::shared_mutex> lock(g_engineMutex);
+    int written = g_dawgEngine.serializeNextWordCandidates(p2, p1, g_config, buf, maxBytes);
+    if (prev2Word) env->ReleaseStringUTFChars(prev2Word, p2);
+    env->ReleaseStringUTFChars(prev1Word, p1);
     return written;
 }
 

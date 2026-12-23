@@ -20,7 +20,8 @@ object ImeLifecycleConfigurator {
         isPasswordMode: () -> Boolean,
         getCurrentEditorInfo: () -> EditorInfo?,
         onAutoCapsChanged: () -> Unit,
-        onInputModeChanged: (Boolean) -> Unit = {}
+        onInputModeChanged: (Boolean) -> Unit = {},
+        onLanguageChanged: ((String) -> Unit)? = null
     ) {
         settingsObserver.onLayoutConfigChanged = {
             val view = getKeyboardView()
@@ -54,11 +55,19 @@ object ImeLifecycleConfigurator {
         }
 
         settingsObserver.onLanguageConfigChanged = { newLang ->
-            NativeEngineBridge.switchLanguage(newLang)
             val view = getKeyboardView()
-            if (view != null) {
-                view.post {
-                    view.setLanguage(newLang)
+            if (onLanguageChanged != null) {
+                if (view != null) {
+                    view.post { onLanguageChanged(newLang) }
+                } else {
+                    onLanguageChanged(newLang)
+                }
+            } else {
+                NativeEngineBridge.switchLanguage(newLang)
+                if (view != null) {
+                    view.post {
+                        view.setLanguage(newLang)
+                    }
                 }
             }
         }

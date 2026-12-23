@@ -33,6 +33,8 @@ class LexiconLoader(
         loadLexiconForLanguage("ID", "dictionaries/id_lexicon.dawg")
         loadNgramForLanguage("EN", "dictionaries/en_bigrams.bin")
         loadNgramForLanguage("ID", "dictionaries/id_bigrams.bin")
+        loadTrigramForLanguage("EN", "dictionaries/en_trigrams.bin")
+        loadTrigramForLanguage("ID", "dictionaries/id_trigrams.bin")
         if (appVersionCode > 0L && isCacheStale) {
             try {
                 File(filesDir, VERSION_FILE).writeText(appVersionCode.toString())
@@ -50,6 +52,12 @@ class LexiconLoader(
     fun loadNgramForLanguage(langCode: String, assetPath: String): Boolean {
         return loadAssetViaMmap(langCode, assetPath) { code, fd, offset, length ->
             NativeEngineBridge.loadNgramFd(code, fd, offset, length)
+        }
+    }
+
+    fun loadTrigramForLanguage(langCode: String, assetPath: String): Boolean {
+        return loadAssetViaMmap(langCode, assetPath) { code, fd, offset, length ->
+            NativeEngineBridge.loadTrigramFd(code, fd, offset, length)
         }
     }
 

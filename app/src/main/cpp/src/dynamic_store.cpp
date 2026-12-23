@@ -515,6 +515,7 @@ int DynamicStore::findMatchingWords(const int* digits, int length, uint64_t nowS
         DynamicMatch m{};
         std::memcpy(m.word, entry.word, len + 1);
         m.length = static_cast<uint8_t>(len);
+        m.base_freq = entry.base_freq;
         m.effective_freq = computeEffectiveFreq(entry, decayFactor);
         m.hit_count = entry.hit_count;
         m.last_used_timestamp = entry.last_used_timestamp;

@@ -51,12 +51,32 @@
 
     <!-- Dictionary -->
     <string name="pref_startup_language">Primary Startup Language</string>
+    <string name="pref_startup_language_summary">Default language on startup (active OS IME subtype may override when switching apps)</string>
     <string name="pref_bilingual_prediction">Bilingual Prediction (ID + EN)</string>
     <string name="pref_bilingual_prediction_summary">Suggest English and Indonesian words together without switching language</string>
     <string name="pref_slang_boost">Slang / Bahasa Gaul Priority</string>
     <string name="pref_decay_half_life">Dynamic Decay Half-Life</string>
+    <string name="pref_manage_dict">Manage User Dictionary</string>
+    <string name="pref_manage_dict_summary">View, search, add, or remove learned personal words</string>
     <string name="pref_reset_dict">Reset User Dictionary</string>
     <string name="pref_reset_dict_summary">Clear learned slang, vocabulary, and personal frequency overrides</string>
+
+    <!-- User Dictionary Editor & Candidate Dialogs -->
+    <string name="user_dict_title">User Dictionary</string>
+    <string name="user_dict_search_hint">Search words…</string>
+    <string name="user_dict_empty">No personal words learned yet.</string>
+    <string name="user_dict_add">Add</string>
+    <string name="user_dict_add_title">Add Personal Word</string>
+    <string name="user_dict_add_hint">Enter a word without spaces or digits</string>
+    <string name="user_dict_invalid_word">Please enter a valid single word (no spaces or digits)</string>
+    <string name="user_dict_word_added">Added \"%1$s\"</string>
+    <string name="reset_dict_dialog_title">Reset User Dictionary</string>
+    <string name="reset_dict_dialog_message">Are you sure you want to clear all learned custom words and personal frequencies?</string>
+    <string name="toast_dict_cleared">User dictionary cleared</string>
+    <string name="remove_suggestion_title">Remove suggestion?</string>
+    <string name="remove_suggestion_message">Do you want to remove \"%1$s\" from suggestions?</string>
+    <string name="btn_remove">Remove</string>
+    <string name="toast_word_removed">Removed \"%1$s\"</string>
 
     <!-- Manual Input for SeekBars -->
     <string name="pref_seekbar_manual_input_title">Enter Value</string>

@@ -52,7 +52,10 @@ class T9ComposingCoordinator(
     fun prepareComposingContext(ic: InputConnection?) {
         val ctx = PredictionContextHelper.extractContext(ic)
         activeContextPrevWord = ctx.prevWord
-        NativeEngineBridge.setContextWord(ctx.prevWord)
+        NativeEngineBridge.setContextWords(ctx.prev2Word, ctx.prevWord)
+        if (ctx.isSentenceStart && NativeEngineBridge.isBilingualEnabled) {
+            NativeEngineBridge.notifyCommittedWordLanguage(null, isSentenceEnd = true)
+        }
     }
 
     fun commitNextWordCandidate(index: Int) {
@@ -86,7 +89,7 @@ class T9ComposingCoordinator(
             ""
         }
         if (word.isNotEmpty()) {
-            commitWord(word, addSpace)
+            commitWord(word, addSpace, committedIndex = if (candidates.isNotEmpty()) 0 else -1)
         } else if (addSpace) {
             getInputConnection()?.commitText(" ", 1)
         }
@@ -98,13 +101,18 @@ class T9ComposingCoordinator(
             val word = applyShiftFormatting(candidates[index])
             val addSpace = getSettingsObserver().isAutoSpaceEnabled()
             val usageWeight = if (index > 0) 3 else 1
-            commitWord(word, addSpace = addSpace, usageWeight = usageWeight)
+            commitWord(word, addSpace = addSpace, usageWeight = usageWeight, committedIndex = index)
         }
     }
 
-    fun commitWord(word: String, addSpace: Boolean, usageWeight: Int = 1) {
+    fun commitWord(word: String, addSpace: Boolean, usageWeight: Int = 1, committedIndex: Int = -1) {
         val ic = getInputConnection() ?: return
         val digitsSnapshot = ArrayList(currentComposingDigits)
+
+        // Record exact-match touch centroids for online SpatialScorer adaptation before resetting engine state
+        if (!isIncognito() && committedIndex >= 0) {
+            NativeEngineBridge.recordCommittedCandidate(committedIndex)
+        }
 
         // commitText atomically replaces any active composing text and finishes composing
         val textToCommit = if (addSpace) "$word " else word
@@ -125,6 +133,9 @@ class T9ComposingCoordinator(
         getDeleteController().recordCommit(word, digitsSnapshot)
         getLearnedWordsRepository().recordWordUsage(word, isIncognito(), usageWeight)
         getLearnedWordsRepository().recordBigramUsage(prevWord, word, isIncognito())
+        if (!isIncognito() && NativeEngineBridge.isBilingualEnabled) {
+            NativeEngineBridge.notifyCommittedWordLanguage(word, isSentenceEnd = false)
+        }
 
         val shiftController = getShiftController()
         shiftController.onCharacterCommitted()
@@ -216,7 +227,7 @@ class T9ComposingCoordinator(
     fun resetComposingState() {
         getMultiTapController().reset()
         NativeEngineBridge.resetT9()
-        NativeEngineBridge.setContextWord(null)
+        NativeEngineBridge.setContextWords(null, null)
         activeContextPrevWord = null
         currentComposingDigits.clear()
         currentComposingStrokes.clear()

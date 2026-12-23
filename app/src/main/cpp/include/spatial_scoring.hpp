@@ -23,6 +23,14 @@ public:
     bool hasKeyGeometry(int digit) const;
 
     /**
+     * Records a clean (exact-match) touch sample for online per-key centroid adaptation (EMA).
+     * Automatically rejects outliers and clamps maximum offset to +/-18% of key size.
+     */
+    void recordTouchSample(int digit, float touchX, float touchY);
+    void resetAdaptation();
+    void getAdaptedCenter(int digit, float& outCx, float& outCy) const;
+
+    /**
      * Returns normalized log10 posterior log10(P(digit | touchX, touchY)) using
      * anisotropic (sigmaX, sigmaY) derived from key spacing when full grid geometry
      * is available, falling back to isotropic sigma otherwise.
@@ -44,6 +52,9 @@ private:
         {6, 0.0f, 0.0f}, {7, 0.0f, 0.0f}, {8, 0.0f, 0.0f},
         {9, 0.0f, 0.0f}
     };
+    float offsetX[10]{};
+    float offsetY[10]{};
+    uint32_t sampleCount[10]{};
     float keyWidth = 0.0f;
     float keyHeight = 0.0f;
 

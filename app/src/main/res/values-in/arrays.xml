@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="pref_theme_entries">
+        <item>Ikuti Sistem (Default)</item>
+        <item>Terang</item>
+        <item>Gelap</item>
+    </string-array>
+    <string-array name="pref_theme_values">
+        <item>system</item>
+        <item>light</item>
+        <item>dark</item>
+    </string-array>
+
+    <string-array name="pref_sound_style_entries">
+        <item>Mekanikal Klasik</item>
+        <item>Lembut Modern</item>
+        <item>Klik Minimalis</item>
+    </string-array>
+    <string-array name="pref_sound_style_values">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+
+    <string-array name="pref_one_handed_entries">
+        <item>Nonaktif</item>
+        <item>Tangan Kiri</item>
+        <item>Tangan Kanan</item>
+    </string-array>
+    <string-array name="pref_one_handed_values">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+
+    <string-array name="pref_landscape_layout_entries">
+        <item>Kompak Kiri + Panel Edit (Default)</item>
+        <item>Panel Edit + Kompak Kanan</item>
+        <item>Tengah + Gutter Samping</item>
+        <item>Lebar Penuh</item>
+    </string-array>
+    <string-array name="pref_landscape_layout_values">
+        <item>left</item>
+        <item>right</item>
+        <item>center</item>
+        <item>full</item>
+    </string-array>
+
+    <string-array name="pref_default_mode_entries">
+        <item>T9 Prediktif</item>
+        <item>Multi-Tap ABC</item>
+    </string-array>
+    <string-array name="pref_default_mode_values">
+        <item>0</item>
+        <item>1</item>
+    </string-array>
+
+    <string-array name="pref_language_entries">
+        <item>Bahasa Indonesia (ID)</item>
+        <item>Bahasa Inggris (EN)</item>
+    </string-array>
+    <string-array name="pref_language_values">
+        <item>ID</item>
+        <item>EN</item>
+    </string-array>
+
+    <string-array name="pref_decay_entries">
+        <item>14 Hari</item>
+        <item>30 Hari</item>
+        <item>Nonaktif</item>
+    </string-array>
+    <string-array name="pref_decay_values">
+        <item>14</item>
+        <item>30</item>
+        <item>0</item>
+    </string-array>
+
+    <string-array name="pref_space_scrub_sensitivity_entries">
+        <item>Normal (22 dp - Disarankan)</item>
+        <item>Rendah (30 dp - Perlu geseran lebih panjang)</item>
+        <item>Tinggi (14 dp - Sangat responsif)</item>
+    </string-array>
+    <string-array name="pref_space_scrub_sensitivity_values">
+        <item>normal</item>
+        <item>low</item>
+        <item>high</item>
+    </string-array>
+</resources>

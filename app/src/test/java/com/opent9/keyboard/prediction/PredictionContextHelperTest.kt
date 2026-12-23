@@ -41,7 +41,7 @@ class PredictionContextHelperTest {
             PredictionContextHelper.extractFromText("selamat ")
         )
         assertEquals(
-            PredictionContextHelper.ContextInfo("I'm", hasTrailingSpace = true, isSentenceStart = false),
+            PredictionContextHelper.ContextInfo("I'm", hasTrailingSpace = true, isSentenceStart = false, prev2Word = "Yes"),
             PredictionContextHelper.extractFromText("Yes, I'm ")
         )
         assertEquals(
@@ -57,7 +57,7 @@ class PredictionContextHelperTest {
             PredictionContextHelper.extractFromText("\"Halo.\" ")
         )
         assertEquals(
-            PredictionContextHelper.ContextInfo("hello", hasTrailingSpace = true, isSentenceStart = false),
+            PredictionContextHelper.ContextInfo("hello", hasTrailingSpace = true, isSentenceStart = false, prev2Word = "said"),
             PredictionContextHelper.extractFromText("He said \"hello\" ")
         )
         assertEquals(

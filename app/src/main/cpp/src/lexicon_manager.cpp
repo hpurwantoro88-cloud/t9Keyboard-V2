@@ -62,10 +62,14 @@ void LexiconManager::release() {
     releaseSlot(idLexicon);
     releaseSlot(enNgram);
     releaseSlot(idNgram);
+    releaseSlot(enTrigram);
+    releaseSlot(idTrigram);
     activeData = nullptr;
     activeSize = 0;
     activeNgramData = nullptr;
     activeNgramSize = 0;
+    activeTrigramData = nullptr;
+    activeTrigramSize = 0;
 }
 
 bool LexiconManager::loadFromFd(const char* langCode, int fd, off_t offset, size_t length) {
@@ -118,6 +122,30 @@ bool LexiconManager::loadNgramFromBuffer(const char* langCode, const uint8_t* bu
     return true;
 }
 
+bool LexiconManager::loadTrigramFromFd(const char* langCode, int fd, off_t offset, size_t length) {
+    if (!langCode) return false;
+    MmapLexicon& slot = (std::strcmp(langCode, "EN") == 0) ? enTrigram : idTrigram;
+    if (!mapFdIntoSlot(slot, fd, offset, length)) return false;
+
+    if (std::strcmp(activeLanguage, langCode) == 0 || activeTrigramData == nullptr) {
+        activeTrigramData = slot.data;
+        activeTrigramSize = slot.data_length;
+    }
+    return true;
+}
+
+bool LexiconManager::loadTrigramFromBuffer(const char* langCode, const uint8_t* buffer, size_t length) {
+    if (!langCode) return false;
+    MmapLexicon& slot = (std::strcmp(langCode, "EN") == 0) ? enTrigram : idTrigram;
+    if (!setBufferIntoSlot(slot, buffer, length)) return false;
+
+    if (std::strcmp(activeLanguage, langCode) == 0 || activeTrigramData == nullptr) {
+        activeTrigramData = slot.data;
+        activeTrigramSize = slot.data_length;
+    }
+    return true;
+}
+
 bool LexiconManager::switchLanguage(const char* langCode) {
     if (!langCode) return false;
 
@@ -127,6 +155,8 @@ bool LexiconManager::switchLanguage(const char* langCode) {
         activeSize = enLexicon.data_length;
         activeNgramData = enNgram.is_loaded ? enNgram.data : nullptr;
         activeNgramSize = enNgram.is_loaded ? enNgram.data_length : 0;
+        activeTrigramData = enTrigram.is_loaded ? enTrigram.data : nullptr;
+        activeTrigramSize = enTrigram.is_loaded ? enTrigram.data_length : 0;
         std::strncpy(activeLanguage, "EN", sizeof(activeLanguage) - 1);
         return true;
     } else if (std::strcmp(langCode, "ID") == 0) {
@@ -135,6 +165,8 @@ bool LexiconManager::switchLanguage(const char* langCode) {
         activeSize = idLexicon.data_length;
         activeNgramData = idNgram.is_loaded ? idNgram.data : nullptr;
         activeNgramSize = idNgram.is_loaded ? idNgram.data_length : 0;
+        activeTrigramData = idTrigram.is_loaded ? idTrigram.data : nullptr;
+        activeTrigramSize = idTrigram.is_loaded ? idTrigram.data_length : 0;
         std::strncpy(activeLanguage, "ID", sizeof(activeLanguage) - 1);
         return true;
     }
@@ -167,4 +199,18 @@ size_t LexiconManager::getInactiveNgramSize() const {
         return idNgram.is_loaded ? idNgram.data_length : 0;
     }
     return enNgram.is_loaded ? enNgram.data_length : 0;
+}
+
+const uint8_t* LexiconManager::getInactiveTrigramData() const {
+    if (std::strcmp(activeLanguage, "EN") == 0) {
+        return idTrigram.is_loaded ? idTrigram.data : nullptr;
+    }
+    return enTrigram.is_loaded ? enTrigram.data : nullptr;
+}
+
+size_t LexiconManager::getInactiveTrigramSize() const {
+    if (std::strcmp(activeLanguage, "EN") == 0) {
+        return idTrigram.is_loaded ? idTrigram.data_length : 0;
+    }
+    return enTrigram.is_loaded ? enTrigram.data_length : 0;
 }

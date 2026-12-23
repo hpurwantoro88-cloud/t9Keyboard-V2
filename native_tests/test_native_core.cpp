@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstring>
 #include <algorithm>
+#include <cmath>
 #include <ctime>
 #include "../app/src/main/cpp/include/dawg_engine.hpp"
 #include "../app/src/main/cpp/include/spatial_scoring.hpp"
@@ -1005,6 +1006,224 @@ int main() {
         assert(!versionTestNg.isLoaded());
     }
     std::cout << "[PASS] Test 24: OPENT9N1 rejects legacy v1 header version" << std::endl;
+
+    // ------------------------------------------------------------------------
+    // Test 25: DynamicStore OOV score avoids double-counting hit_count
+    // ------------------------------------------------------------------------
+    {
+        DynamicStore ds1, ds50;
+        ds1.recordUsage("zzxq", usageTime, 1);
+        for (int i = 0; i < 5; ++i) ds50.recordUsage("zzxq", usageTime, 10);
+
+        engine.setLexiconData(enBuffer.data(), enBuffer.size());
+        engine.setNgramEngine(nullptr);
+        engine.setContextWord(nullptr);
+
+        auto scoreFor = [&](DynamicStore& ds) -> float {
+            engine.setDynamicStore(&ds);
+            engine.reset();
+            for (int d : {9, 9, 9, 7}) engine.pushStroke(d, 0.0f, 0.0f, scorer, g_config);
+            for (uint8_t i = 0; i < engine.getCandidateCount(); ++i) {
+                if (std::strcmp(engine.getCandidates()[i].word, "zzxq") == 0) {
+                    return engine.getCandidates()[i].score;
+                }
+            }
+            return -999.0f;
+        };
+
+        float s1 = scoreFor(ds1);
+        float s50 = scoreFor(ds50);
+        // Delta must equal WEIGHT_USER * (log10(51) - log10(2)) = 1.15 * 1.40654 = ~1.6175 (no extra hit_count*10 corpusLog inflation)
+        float expectedDelta = 1.15f * (std::log10(51.0f) - std::log10(2.0f));
+        float actualDelta = s50 - s1;
+        assert(s1 > 0.0f && s50 > s1);
+        assert(std::abs(actualDelta - expectedDelta) < 0.02f &&
+               "OOV hit_count must not be double-counted in corpusLog");
+        engine.setDynamicStore(nullptr);
+    }
+    std::cout << "[PASS] Test 25: DynamicStore OOV single-counted hit_count verified" << std::endl;
+
+    // ------------------------------------------------------------------------
+    // Test 26: SpatialScorer EMA Centroid Adaptation (clamp, outlier reject, layout reset)
+    // ------------------------------------------------------------------------
+    {
+        SpatialScorer emaScorer;
+        const float xs[10] = {0, 0, 540.0f, 810.0f, 270.0f, 540.0f, 810.0f, 270.0f, 540.0f, 810.0f};
+        const float ys[10] = {0, 0,  90.0f,  90.0f, 270.0f, 270.0f, 270.0f, 450.0f, 450.0f, 450.0f};
+        for (int d = 2; d <= 9; ++d) emaScorer.updateKeyGeometry(d, xs[d], ys[d]);
+
+        // Outlier (> 0.65 * keyWidth=270 = 175.5px) must be ignored
+        emaScorer.recordTouchSample(5, 540.0f + 220.0f, 270.0f);
+        float acx = 0.0f, acy = 0.0f;
+        emaScorer.getAdaptedCenter(5, acx, acy);
+        assert(std::abs(acx - 540.0f) < 1e-4f && "EMA must reject outliers");
+
+        // Repeated biased taps (+100px X) must converge and clamp to <= 0.18 * 270 = 48.6px
+        for (int i = 0; i < 300; ++i) emaScorer.recordTouchSample(5, 540.0f + 100.0f, 270.0f);
+        emaScorer.getAdaptedCenter(5, acx, acy);
+        assert(acx > 540.0f + 40.0f && acx <= 540.0f + 48.61f && "EMA must adapt and clamp X offset");
+
+        // Large layout shift (portrait -> landscape) must reset adaptation
+        emaScorer.updateKeyGeometry(5, 320.0f, 270.0f);
+        emaScorer.getAdaptedCenter(5, acx, acy);
+        assert(std::abs(acx - 320.0f) < 1e-4f && "EMA must reset on large layout shift");
+    }
+    std::cout << "[PASS] Test 26: SpatialScorer EMA adaptation, clamping, outlier reject, and reset verified" << std::endl;
+
+    // ------------------------------------------------------------------------
+    // Test 27: Adaptive 2-edit recovery on long words (>= 6 digits)
+    // ------------------------------------------------------------------------
+    {
+        // "selamat" = 7-3-5-2-6-2-8 (7 digits). Slip digit 3 -> 2 (border 3|2) and digit 6 -> 5 (border 6|5)
+        engine.setLexiconData(idBuffer.data(), idBuffer.size());
+        engine.setDynamicStore(nullptr);
+        engine.setNgramEngine(nullptr);
+        engine.setContextWord(nullptr);
+        engine.reset();
+        const float xs[10] = {0, 0, 540.0f, 810.0f, 270.0f, 540.0f, 810.0f, 270.0f, 540.0f, 810.0f};
+        const float ys[10] = {0, 0,  90.0f,  90.0f, 270.0f, 270.0f, 270.0f, 450.0f, 450.0f, 450.0f};
+        SpatialScorer s2;
+        for (int d = 2; d <= 9; ++d) s2.updateKeyGeometry(d, xs[d], ys[d]);
+        NativeConfig cfg2 = g_config;
+        cfg2.touch_variance_sigma = 48.0f;
+        cfg2.bilingual_enabled = 0;
+
+        // 7 (clean), 2 near border toward 3, 5 (clean), 2 (clean), 5 near border toward 6, 2 (clean), 8 (clean)
+        engine.pushStroke(7, xs[7], ys[7], s2, cfg2);
+        engine.pushStroke(2, 0.5f * (xs[2] + xs[3]) - 10.0f, ys[2], s2, cfg2);
+        engine.pushStroke(5, xs[5], ys[5], s2, cfg2);
+        engine.pushStroke(2, xs[2], ys[2], s2, cfg2);
+        engine.pushStroke(5, 0.5f * (xs[5] + xs[6]) - 10.0f, ys[5], s2, cfg2);
+        engine.pushStroke(2, xs[2], ys[2], s2, cfg2);
+        engine.pushStroke(8, xs[8], ys[8], s2, cfg2);
+
+        bool foundSelamat = false;
+        for (uint8_t i = 0; i < engine.getCandidateCount(); ++i) {
+            if (std::strcmp(engine.getCandidates()[i].word, "selamat") == 0) {
+                foundSelamat = true;
+                break;
+            }
+        }
+        assert(foundSelamat && "2-edit long-word spatial recovery must find 'selamat'");
+    }
+    std::cout << "[PASS] Test 27: Adaptive 2-edit spatial recovery on 7-digit word verified" << std::endl;
+
+    // ------------------------------------------------------------------------
+    // Test 28: Transposition & accidental double-tap fallback recovery
+    // ------------------------------------------------------------------------
+    {
+        // "selamat" = 7-3-5-2-6-2-8 -> accidental double-tap "7-3-5-5-2-6-2-8"
+        engine.setLexiconData(idBuffer.data(), idBuffer.size());
+        engine.setDynamicStore(nullptr);
+        engine.setNgramEngine(nullptr);
+        engine.setContextWord(nullptr);
+        engine.reset();
+        for (int d : {7, 3, 5, 5, 2, 6, 2, 8}) {
+            engine.pushStroke(d, 0.0f, 0.0f, scorer, g_config);
+        }
+        bool foundDup = false;
+        for (uint8_t i = 0; i < engine.getCandidateCount(); ++i) {
+            if (std::strcmp(engine.getCandidates()[i].word, "selamat") == 0) {
+                foundDup = true;
+                break;
+            }
+        }
+        assert(foundDup && "Double-tap collapse fallback must recover 'selamat'");
+
+        // "indonesia" = 4-6-3-6-6-3-7-4-2 -> last-two transposition "4-6-3-6-6-3-7-2-4" (zero exact/prefix match)
+        engine.reset();
+        for (int d : {4, 6, 3, 6, 6, 3, 7, 2, 4}) {
+            engine.pushStroke(d, 0.0f, 0.0f, scorer, g_config);
+        }
+        bool foundSwap = false;
+        for (uint8_t i = 0; i < engine.getCandidateCount(); ++i) {
+            if (std::strcmp(engine.getCandidates()[i].word, "indonesia") == 0) {
+                foundSwap = true;
+                break;
+            }
+        }
+        assert(foundSwap && "Transposition fallback must recover 'indonesia'");
+    }
+    std::cout << "[PASS] Test 28: Transposition and accidental double-tap recovery verified" << std::endl;
+
+    // ------------------------------------------------------------------------
+    // Test 29: Adaptive Bilingual Language Prior
+    // ------------------------------------------------------------------------
+    {
+        engine.setLexiconData(idBuffer.data(), idBuffer.size());
+        engine.setSecondaryLexiconData(enBuffer.data(), enBuffer.size());
+        engine.resetLanguagePrior();
+        float initialPen = engine.getEffectiveSecondaryPenalty();
+        assert(std::abs(initialPen - DawgEngine::SECONDARY_LANG_PENALTY) < 1e-4f);
+
+        // Committing English-only words lowers secondary penalty (sticky code-switching)
+        engine.updateLanguagePriorFromCommit("meeting", false);
+        engine.updateLanguagePriorFromCommit("tomorrow", false);
+        float relaxedPen = engine.getEffectiveSecondaryPenalty();
+        assert(relaxedPen < initialPen - 0.15f && "Code-switching to EN must relax secondary penalty");
+
+        // Committing Indonesian-only words raises secondary penalty
+        engine.updateLanguagePriorFromCommit("besok", false);
+        engine.updateLanguagePriorFromCommit("berangkat", false);
+        engine.updateLanguagePriorFromCommit("sekarang", false);
+        float tightenedPen = engine.getEffectiveSecondaryPenalty();
+        assert(tightenedPen > relaxedPen + 0.15f && "Primary ID commits must tighten secondary penalty");
+
+        // Sentence boundary resets prior to default
+        engine.updateLanguagePriorFromCommit(nullptr, true);
+        assert(std::abs(engine.getEffectiveSecondaryPenalty() - DawgEngine::SECONDARY_LANG_PENALTY) < 1e-4f);
+    }
+    std::cout << "[PASS] Test 29: Adaptive bilingual language prior verified" << std::endl;
+
+    // ------------------------------------------------------------------------
+    // Test 30: OPENT9T1 Trigram Stupid Backoff & Version Validation
+    // ------------------------------------------------------------------------
+    {
+        auto loadFile = [](const char* path) {
+            std::ifstream f(path, std::ios::binary);
+            assert(f.is_open());
+            return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        };
+        std::vector<uint8_t> enTgBuf = loadFile("app/src/main/assets/dictionaries/en_trigrams.bin");
+        std::vector<uint8_t> idTgBuf = loadFile("app/src/main/assets/dictionaries/id_trigrams.bin");
+
+        TrigramEngine enTg, idTg;
+        assert(enTg.setTrigramData(enTgBuf.data(), enTgBuf.size()));
+        assert(idTg.setTrigramData(idTgBuf.data(), idTgBuf.size()));
+
+        // Reject invalid header version
+        std::vector<uint8_t> badTg = enTgBuf;
+        reinterpret_cast<TrigramHeaderV1*>(badTg.data())->version = 99;
+        TrigramEngine badEngine;
+        assert(!badEngine.setTrigramData(badTg.data(), badTg.size()) && !badEngine.isLoaded());
+
+        // EN trigram NWP: ("thank", "you") -> "so" or "very"
+        NativeConfig monoCfg = g_config;
+        monoCfg.bilingual_enabled = 0;
+        engine.setLexiconData(enBuffer.data(), enBuffer.size());
+        engine.setNgramEngine(&ngram);
+        assert(lexMgr.switchLanguage("EN"));
+        assert(ngram.setNgramData(lexMgr.getActiveNgramData(), lexMgr.getActiveNgramSize()));
+        engine.setTrigramEngine(&enTg);
+        CandidateWord tgOut[MAX_CANDIDATES];
+        int cnt = engine.getNextWordCandidates("thank", "you", monoCfg, tgOut, MAX_CANDIDATES);
+        assert(cnt > 0 && (std::strcmp(tgOut[0].word, "so") == 0 || std::strcmp(tgOut[0].word, "very") == 0));
+
+        // ID trigram NWP: ("selamat", "ulang") -> "tahun"
+        assert(lexMgr.switchLanguage("ID"));
+        assert(ngram.setNgramData(lexMgr.getActiveNgramData(), lexMgr.getActiveNgramSize()));
+        engine.setLexiconData(idBuffer.data(), idBuffer.size());
+        engine.setNgramEngine(&ngram);
+        engine.setTrigramEngine(&idTg);
+        cnt = engine.getNextWordCandidates("selamat", "ulang", monoCfg, tgOut, MAX_CANDIDATES);
+        assert(cnt > 0 && std::strcmp(tgOut[0].word, "tahun") == 0);
+
+        // Stupid Backoff when prev2 has no trigram entry falls back to bigram ("selamat" -> "pagi")
+        cnt = engine.getNextWordCandidates("zzzunknown", "selamat", monoCfg, tgOut, MAX_CANDIDATES);
+        assert(cnt > 0 && std::strcmp(tgOut[0].word, "pagi") == 0);
+        engine.setTrigramEngine(nullptr);
+    }
+    std::cout << "[PASS] Test 30: OPENT9T1 trigram NWP, version check, and Stupid Backoff verified" << std::endl;
 
     std::cout << "\n========================================" << std::endl;
     std::cout << "ALL OPENT9 CORE C++ TESTS PASSED!" << std::endl;
