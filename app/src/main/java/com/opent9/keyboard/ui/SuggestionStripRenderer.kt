@@ -24,8 +24,9 @@ class SuggestionStripRenderer(
 
     /**
      * Draws the candidate suggestions strip and mode toggle pill (T9 / ABC).
-     * Logical #0 is centered inside the viewport (visual order: [#1, #0, #2, #3, ...])
-     * with bold + crisp underline indicator during active composing / word correction.
+     * Active composing / word correction uses alternating center-weighted visual slots
+     * ([..., #3, #1, #0, #2, #4, ...]) with bold + crisp underline on #0;
+     * idle predictions render left-aligned ([#0, #1, #2, ...]) without highlight.
      */
     fun drawSuggestionStrip(
         canvas: Canvas,
@@ -38,6 +39,7 @@ class SuggestionStripRenderer(
         density: Float,
         isIdlePrediction: Boolean = false,
         candidateVisualOrder: IntArray? = null,
+        candidateTextWidth: FloatArray? = null,
         formatWord: (String) -> String
     ) {
         canvas.drawRect(keyAtlas.stripBounds, stripBackgroundPaint)
@@ -72,6 +74,8 @@ class SuggestionStripRenderer(
         val isCompactStrip = keyAtlas.stripHeight <= 34f * density
         val textY = keyAtlas.stripBounds.centerY() - ((candidateTextPaint.descent() + candidateTextPaint.ascent()) / 2f)
         val primaryTextY = if (isCompactStrip) textY - (0.75f * density) else textY
+        val vpLeft = keyAtlas.candidateViewportBounds.left
+        val vpRight = keyAtlas.candidateViewportBounds.right
 
         for (slot in 0 until candCount) {
             val i = candidateVisualOrder?.get(slot) ?: slot
@@ -86,23 +90,41 @@ class SuggestionStripRenderer(
             val textX = if (paint.textAlign == Paint.Align.CENTER) cellCenterX else left + 12f * density
             canvas.drawText(word, textX, drawY, paint)
 
+            val measuredW = candidateTextWidth?.get(i)?.takeIf { it > 0f }
             if (isPrimaryActive) {
-                val textW = paint.measureText(word)
+                val textW = measuredW ?: paint.measureText(word)
                 val lineLeft = if (paint.textAlign == Paint.Align.CENTER) cellCenterX - (textW / 2f) else textX
                 val underlineY = computeUnderlineY(drawY, paint.descent(), keyAtlas.stripBounds.bottom, density)
                 val uPaint = candidateUnderlinePaint ?: dividerPaint
                 canvas.drawLine(lineLeft, underlineY, lineLeft + textW, underlineY, uPaint)
             }
 
-            // Draw divider strictly between adjacent visual slots
+            // Draw divider strictly between adjacent visual slots whose labels intersect the viewport
             if (slot < candCount - 1) {
-                canvas.drawLine(
-                    right,
-                    keyAtlas.stripBounds.top + (2.67f * density),
-                    right,
-                    keyAtlas.stripBounds.bottom - (2.67f * density),
-                    dividerPaint
-                )
+                val drawDivider = if (candidateTextWidth != null) {
+                    val curW = candidateTextWidth[i]
+                    val nextIdx = candidateVisualOrder?.get(slot + 1) ?: (slot + 1)
+                    val nextW = candidateTextWidth[nextIdx]
+                    val curVisible = curW <= 0f || CandidateMeasurementHelper.isTextVisibleInViewport(
+                        left, right, curW, scrollOffset, vpLeft, vpRight
+                    )
+                    val nextVisible = nextW <= 0f || CandidateMeasurementHelper.isTextVisibleInViewport(
+                        candidateItemLeft[nextIdx], candidateItemRight[nextIdx], nextW,
+                        scrollOffset, vpLeft, vpRight
+                    )
+                    curVisible && nextVisible
+                } else {
+                    true
+                }
+                if (drawDivider) {
+                    canvas.drawLine(
+                        right,
+                        keyAtlas.stripBounds.top + (2.67f * density),
+                        right,
+                        keyAtlas.stripBounds.bottom - (2.67f * density),
+                        dividerPaint
+                    )
+                }
             }
         }
         canvas.restore()

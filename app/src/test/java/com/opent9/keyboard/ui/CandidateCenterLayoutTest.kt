@@ -52,11 +52,12 @@ class CandidateCenterLayoutTest {
     }
 
     @Test
-    fun testTwoAndMultipleCandidatesOrderAndLogicalBounds() {
+    fun testAlternatingVisualOrderAndLogicalBounds() {
         val left = FloatArray(16)
         val width = FloatArray(16)
         val right = FloatArray(16)
         val order = IntArray(16)
+        val textW = FloatArray(16)
         val bounds = CandidateMeasurementHelper.ScrollBounds()
         val textPaint = makePaint(false)
         val boldPaint = makePaint(true)
@@ -66,27 +67,157 @@ class CandidateCenterLayoutTest {
 
         CandidateMeasurementHelper.recomputeCandidateLayout(
             listOf("satu", "dua"), textPaint, boldPaint, vpLeft, vpWidth, 2f,
-            left, width, right, order, isIdlePrediction = false, outBounds = bounds
+            left, width, right, order, isIdlePrediction = false, outBounds = bounds,
+            anchorCenterX = vpCenter, candidateTextWidth = textW
         ) { it }
-        assertEquals(1, order[0])
-        assertEquals(0, order[1])
+        assertEquals(listOf(1, 0), order.take(2))
         assertEquals(vpCenter, (left[0] + right[0]) / 2f, 0.01f)
         assertEquals(left[0], right[1], 0.01f)
+
+        val five = listOf("nol", "satu", "dua", "tiga", "empat")
+        CandidateMeasurementHelper.recomputeCandidateLayout(
+            five, textPaint, boldPaint, vpLeft, vpWidth, 2f,
+            left, width, right, order, isIdlePrediction = false, outBounds = bounds,
+            anchorCenterX = vpCenter, candidateTextWidth = textW
+        ) { it }
+        assertEquals(listOf(3, 1, 0, 2, 4), order.take(5))
+        assertEquals(vpCenter, (left[0] + right[0]) / 2f, 0.01f)
+        assertEquals(left[0], right[1], 0.01f)
+        assertEquals(left[1], right[3], 0.01f)
+        assertEquals(right[0], left[2], 0.01f)
+        assertEquals(right[2], left[4], 0.01f)
 
         val many = (0 until 10).map { "kandidat$it" }
         CandidateMeasurementHelper.recomputeCandidateLayout(
             many, textPaint, boldPaint, vpLeft, vpWidth, 2f,
-            left, width, right, order, isIdlePrediction = false, outBounds = bounds
+            left, width, right, order, isIdlePrediction = false, outBounds = bounds,
+            anchorCenterX = vpCenter, candidateTextWidth = textW
         ) { it }
-        assertEquals(1, order[0])
-        assertEquals(0, order[1])
-        assertEquals(2, order[2])
-        assertEquals(3, order[3])
+        assertEquals(listOf(9, 7, 5, 3, 1, 0, 2, 4, 6, 8), order.take(10))
         assertEquals(vpCenter, (left[0] + right[0]) / 2f, 0.01f)
-        assertEquals(left[0], right[1], 0.01f)
-        assertEquals(right[0], left[2], 0.01f)
-        assertEquals(right[2], left[3], 0.01f)
+        assertTrue("Overflowing left candidates must allow positive right scroll", bounds.maxScroll > 0f)
         assertTrue("Overflowing right candidates must allow negative left scroll", bounds.minScroll < 0f)
+        assertTrue("Measured text width must be populated", textW[0] > 0f)
+    }
+
+    @Test
+    fun testAnchorCenterAlignsToKeyboardCenterAndClampsWidePrimary() {
+        val left = FloatArray(16)
+        val width = FloatArray(16)
+        val right = FloatArray(16)
+        val order = IntArray(16)
+        val bounds = CandidateMeasurementHelper.ScrollBounds()
+        val textPaint = makePaint(false)
+        val boldPaint = makePaint(true)
+
+        // Viewport starts at 96px (pill width), total keyboard width 800px -> physical center = 400px
+        val vpLeft = 96f
+        val vpWidth = 704f
+        val keyboardCenter = 400f
+        CandidateMeasurementHelper.recomputeCandidateLayout(
+            listOf("lagi", "gak", "udah", "sudah", "bisa"),
+            textPaint, boldPaint, vpLeft, vpWidth, 2f,
+            left, width, right, order, isIdlePrediction = false, outBounds = bounds,
+            anchorCenterX = keyboardCenter
+        ) { it }
+        assertEquals(keyboardCenter, (left[0] + right[0]) / 2f, 0.01f)
+
+        // Very wide #0 must clamp so its left edge never clips behind the T9 pill
+        CandidateMeasurementHelper.recomputeCandidateLayout(
+            listOf("mempertimbangkannya"),
+            textPaint, boldPaint, 96f, 500f, 2f,
+            left, width, right, order, isIdlePrediction = false, outBounds = bounds,
+            anchorCenterX = 120f
+        ) { it }
+        assertTrue("Wide primary must not overlap left pill", left[0] >= 96f - 0.01f)
+    }
+
+    @Test
+    fun testIdlePredictionsAreLeftAlignedSequential() {
+        val left = FloatArray(16)
+        val width = FloatArray(16)
+        val right = FloatArray(16)
+        val order = IntArray(16)
+        val bounds = CandidateMeasurementHelper.ScrollBounds()
+        val textPaint = makePaint(false)
+        val boldPaint = makePaint(true)
+        val vpLeft = 98f
+        val vpWidth = 400f
+
+        val idle = listOf("lagi", "gak", "udah", "sudah", "bisa", "aja")
+        CandidateMeasurementHelper.recomputeCandidateLayout(
+            idle, textPaint, boldPaint, vpLeft, vpWidth, 2f,
+            left, width, right, order, isIdlePrediction = true, outBounds = bounds
+        ) { it }
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), order.take(6))
+        assertEquals(vpLeft, left[0], 0.01f)
+        assertEquals(right[0], left[1], 0.01f)
+        assertEquals(right[1], left[2], 0.01f)
+        assertEquals(0f, bounds.maxScroll, 0.01f)
+        assertEquals(0f, bounds.initialScroll, 0.01f)
+        assertTrue("Overflowing idle list must allow negative left scroll", bounds.minScroll < 0f)
+    }
+
+    @Test
+    fun testHitTestRejectsGhostTapOnClippedBlankPadding() {
+        val left = floatArrayOf(100f, 220f)
+        val right = floatArrayOf(220f, 340f)
+        val textW = floatArrayOf(60f, 50f) // item 1 text spans [255, 305]
+        val vpLeft = 100f
+        val vpRight = 250f // Only 30px of item 1's blank left padding enters viewport; text starts at 255
+
+        assertEquals(
+            "Visible item 0 must hit cleanly",
+            0,
+            CandidateMeasurementHelper.hitTestCandidate(150f, 0f, 2, vpLeft, vpRight, left, right, textW, 2f)
+        )
+        assertEquals(
+            "Blank clipped padding of item 1 must not ghost-tap",
+            null,
+            CandidateMeasurementHelper.hitTestCandidate(235f, 0f, 2, vpLeft, vpRight, left, right, textW, 2f)
+        )
+        // Once scrolled left by 30px, item 1 text shifts to [225, 275] (25px visible inside viewport)
+        assertEquals(
+            "Visible clipped text of item 1 must allow tap",
+            1,
+            CandidateMeasurementHelper.hitTestCandidate(235f, -30f, 2, vpLeft, vpRight, left, right, textW, 2f)
+        )
+    }
+
+    @Test
+    fun testRendererSuppressesStrayDividerForInvisibleRightNeighbor() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val view = T9KeyboardView(context)
+        view.layout(0, 0, 800, 520)
+        val dividerPaint = KeyboardPaintFactory.createStrokePaint(2f, Color.GRAY)
+        val renderer = SuggestionStripRenderer(
+            stripBackgroundPaint = KeyboardPaintFactory.createFillPaint(Color.BLACK),
+            pillPaint = KeyboardPaintFactory.createFillPaint(Color.DKGRAY),
+            pillTextPaint = makePaint(true),
+            candidateTextPaint = makePaint(false),
+            candidatePrefixPaint = makePaint(true),
+            dividerPaint = dividerPaint,
+            keyBackgroundPaint = KeyboardPaintFactory.createFillPaint(Color.BLACK),
+            keyBorderPaint = KeyboardPaintFactory.createStrokePaint(1f, Color.GRAY),
+            subTextPaint = makePaint(false),
+            candidateUnderlinePaint = KeyboardPaintFactory.createStrokePaint(4f, Color.CYAN, roundCap = true)
+        )
+        val vpLeft = view.keyAtlas.candidateViewportBounds.left
+        val vpRight = view.keyAtlas.candidateViewportBounds.right
+        // Item 0 completely visible; item 1 starts 20px inside vpRight but centered text is strictly past vpRight
+        val left = floatArrayOf(vpLeft, vpRight - 20f)
+        val right = floatArrayOf(vpRight - 20f, vpRight + 100f)
+        val textW = floatArrayOf(60f, 40f) // item 1 center = vpRight + 40 -> text [vpRight+20, vpRight+60]
+        val order = intArrayOf(0, 1)
+
+        val canvas = mockk<Canvas>(relaxed = true)
+        renderer.drawSuggestionStrip(
+            canvas, view.keyAtlas, 0f, true, listOf("sudah", "bisa"),
+            left, right, 2f, isIdlePrediction = true,
+            candidateVisualOrder = order, candidateTextWidth = textW
+        ) { it }
+        // Only the fixed divider between T9 pill and viewport should be drawn (1 call total)
+        verify(exactly = 1) { canvas.drawLine(any(), any(), any(), any(), dividerPaint) }
     }
 
     @Test

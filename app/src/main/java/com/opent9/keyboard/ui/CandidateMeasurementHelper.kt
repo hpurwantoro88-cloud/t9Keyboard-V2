@@ -15,9 +15,13 @@ object CandidateMeasurementHelper {
     )
 
     /**
-     * Measures candidate words with logical #0 placed visually at the viewport center
-     * (visual order: [#1, #0, #2, #3, ...]), storing bounds keyed by LOGICAL index
+     * Measures candidate words and calculates horizontal bounds keyed by LOGICAL index
      * so hit-testing and commitCandidateIndex(logicalIndex) remain invariant.
+     * - Active composing / word correction (`!isIdlePrediction`): alternating center-weighted
+     *   order `[..., #5, #3, #1, #0, #2, #4, ...]` with `#0` anchored to [anchorCenterX]
+     *   (clamped so `#0` never overlaps the left pill when it fits in the viewport).
+     * - Idle NWP / sentence starters (`isIdlePrediction`): left-aligned `[#0, #1, #2, ...]`
+     *   starting at [candidateViewportLeft] so priority order reads naturally with zero gap.
      * Zero heap allocations during hot path execution.
      */
     fun recomputeCandidateLayout(
@@ -33,10 +37,12 @@ object CandidateMeasurementHelper {
         candidateVisualOrder: IntArray,
         isIdlePrediction: Boolean,
         outBounds: ScrollBounds,
+        anchorCenterX: Float = candidateViewportLeft + (candidateViewportWidth / 2f),
+        candidateTextWidth: FloatArray? = null,
         formatWord: (String) -> String
     ) {
-        val minWidth = 64f * density
-        val padding = 24f * density
+        val minWidth = 56f * density
+        val padding = 20f * density
         val count = candidates.size.coerceAtMost(16)
         if (count == 0) {
             outBounds.minScroll = 0f
@@ -50,50 +56,132 @@ object CandidateMeasurementHelper {
             val word = formatWord(candidates[i])
             val paint = if (i == 0 && !isIdlePrediction) candidatePrefixPaint else candidateTextPaint
             val textW = paint.measureText(word)
+            candidateTextWidth?.set(i, textW)
             candidateItemWidth[i] = (textW + padding).coerceAtLeast(minWidth)
         }
 
-        // Visual slot order: [1, 0, 2, 3, ..., count-1]
-        if (count == 1) {
-            candidateVisualOrder[0] = 0
-        } else {
-            candidateVisualOrder[0] = 1
-            candidateVisualOrder[1] = 0
-            for (i in 2 until count) {
+        val vpRight = candidateViewportLeft + candidateViewportWidth
+        outBounds.initialScroll = 0f
+
+        if (isIdlePrediction) {
+            // Left-aligned sequential order: [0, 1, 2, ..., count-1]
+            var curX = candidateViewportLeft
+            for (i in 0 until count) {
                 candidateVisualOrder[i] = i
+                val w = candidateItemWidth[i]
+                candidateItemLeft[i] = curX
+                candidateItemRight[i] = curX + w
+                curX += w
             }
+            outBounds.maxScroll = 0f
+            outBounds.minScroll = (vpRight - curX).coerceAtMost(0f)
+            return
         }
 
-        // Anchor logical #0 dead-center in the candidate viewport
+        // Symmetric alternating visual slot order: [..., 5, 3, 1, 0, 2, 4, ...]
+        var slot = 0
+        var odd = if ((count - 1) % 2 == 1) count - 1 else count - 2
+        while (odd >= 1) {
+            candidateVisualOrder[slot++] = odd
+            odd -= 2
+        }
+        candidateVisualOrder[slot++] = 0
+        var even = 2
+        while (even < count) {
+            candidateVisualOrder[slot++] = even
+            even += 2
+        }
+
+        // Anchor logical #0 to physical keyboard center (clamped inside viewport if it fits)
         val viewportCenterX = candidateViewportLeft + (candidateViewportWidth / 2f)
         val w0 = candidateItemWidth[0]
-        candidateItemLeft[0] = viewportCenterX - (w0 / 2f)
+        val minCenter = candidateViewportLeft + (w0 / 2f)
+        val maxCenter = vpRight - (w0 / 2f)
+        val centerX = if (minCenter <= maxCenter) anchorCenterX.coerceIn(minCenter, maxCenter) else viewportCenterX
+        candidateItemLeft[0] = centerX - (w0 / 2f)
         candidateItemRight[0] = candidateItemLeft[0] + w0
 
-        // Place logical #1 immediately to the left of #0
-        if (count >= 2) {
-            val w1 = candidateItemWidth[1]
-            candidateItemRight[1] = candidateItemLeft[0]
-            candidateItemLeft[1] = candidateItemRight[1] - w1
+        // Place odd candidates (#1, #3, #5, ...) expanding leftward from #0
+        var leftCurX = candidateItemLeft[0]
+        var leftIdx = 1
+        while (leftIdx < count) {
+            val w = candidateItemWidth[leftIdx]
+            candidateItemRight[leftIdx] = leftCurX
+            candidateItemLeft[leftIdx] = leftCurX - w
+            leftCurX -= w
+            leftIdx += 2
         }
 
-        // Place logical #2..count-1 sequentially to the right of #0
-        var curX = candidateItemRight[0]
-        for (i in 2 until count) {
-            val w = candidateItemWidth[i]
-            candidateItemLeft[i] = curX
-            candidateItemRight[i] = curX + w
-            curX += w
+        // Place even candidates (#2, #4, #6, ...) expanding rightward from #0
+        var rightCurX = candidateItemRight[0]
+        var rightIdx = 2
+        while (rightIdx < count) {
+            val w = candidateItemWidth[rightIdx]
+            candidateItemLeft[rightIdx] = rightCurX
+            candidateItemRight[rightIdx] = rightCurX + w
+            rightCurX += w
+            rightIdx += 2
         }
 
         val leftmostX = candidateItemLeft[candidateVisualOrder[0]]
         val rightmostX = candidateItemRight[candidateVisualOrder[count - 1]]
-        val vpRight = candidateViewportLeft + candidateViewportWidth
 
-        outBounds.initialScroll = 0f
-        // Positive scroll pans right (reveals clipped left item #1); negative pans left (reveals #3+)
+        // Positive scroll pans right (reveals clipped left items #3/#5/...); negative pans left (reveals #4/#6/...)
         outBounds.maxScroll = (candidateViewportLeft - leftmostX).coerceAtLeast(0f)
         outBounds.minScroll = (vpRight - rightmostX).coerceAtMost(0f)
+    }
+
+    /**
+     * Returns true when a candidate cell's centered label overlaps the visible viewport.
+     */
+    fun isTextVisibleInViewport(
+        itemLeft: Float,
+        itemRight: Float,
+        textWidth: Float,
+        scrollOffset: Float,
+        viewportLeft: Float,
+        viewportRight: Float
+    ): Boolean {
+        val center = (itemLeft + itemRight) / 2f + scrollOffset
+        val halfText = textWidth / 2f
+        return (center + halfText) > viewportLeft && (center - halfText) < viewportRight
+    }
+
+    /**
+     * Hit-tests a candidate touch X coordinate, rejecting ghost taps on blank padding of
+     * edge-clipped items whose rendered text is not yet visible in the viewport.
+     */
+    fun hitTestCandidate(
+        touchX: Float,
+        scrollOffset: Float,
+        count: Int,
+        viewportLeft: Float,
+        viewportRight: Float,
+        candidateItemLeft: FloatArray,
+        candidateItemRight: FloatArray,
+        candidateTextWidth: FloatArray? = null,
+        density: Float = 1f
+    ): Int? {
+        if (touchX < viewportLeft || touchX > viewportRight) return null
+        val adjustedX = touchX - scrollOffset
+        val clampedCount = count.coerceAtMost(16)
+        for (i in 0 until clampedCount) {
+            val left = candidateItemLeft[i]
+            val right = candidateItemRight[i]
+            if (adjustedX in left..right) {
+                val tw = candidateTextWidth?.get(i) ?: 0f
+                if (tw > 0f) {
+                    val center = (left + right) / 2f + scrollOffset
+                    val textLeft = center - (tw / 2f)
+                    val textRight = center + (tw / 2f)
+                    val visibleOverlap = minOf(textRight, viewportRight) - maxOf(textLeft, viewportLeft)
+                    val minRequired = minOf(tw, 6f * density)
+                    if (visibleOverlap < minRequired) return null
+                }
+                return i
+            }
+        }
+        return null
     }
 
     /**

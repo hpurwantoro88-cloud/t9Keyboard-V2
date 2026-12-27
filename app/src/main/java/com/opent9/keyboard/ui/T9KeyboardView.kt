@@ -141,6 +141,7 @@ open class T9KeyboardView @JvmOverloads constructor(
     private val candidateItemLeft = FloatArray(16)
     private val candidateItemRight = FloatArray(16)
     private val candidateItemWidth = FloatArray(16)
+    private val candidateTextWidth = FloatArray(16)
     private val candidateVisualOrder = IntArray(16)
     private val candidateScrollBounds = CandidateMeasurementHelper.ScrollBounds()
 
@@ -466,6 +467,8 @@ open class T9KeyboardView @JvmOverloads constructor(
             candidateVisualOrder = candidateVisualOrder,
             isIdlePrediction = isIdlePrediction,
             outBounds = candidateScrollBounds,
+            anchorCenterX = keyAtlas.stripBounds.centerX(),
+            candidateTextWidth = candidateTextWidth,
             formatWord = { formatCandidateWord(it) }
         )
         gestureTracker.minStripScroll = candidateScrollBounds.minScroll
@@ -556,6 +559,7 @@ open class T9KeyboardView @JvmOverloads constructor(
                 density = resources.displayMetrics.density,
                 isIdlePrediction = isIdlePrediction,
                 candidateVisualOrder = candidateVisualOrder,
+                candidateTextWidth = candidateTextWidth,
                 formatWord = { formatCandidateWord(it) }
             )
 
@@ -602,16 +606,17 @@ open class T9KeyboardView @JvmOverloads constructor(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         return gestureTracker.onTouchEvent(event) { touchX ->
-            val adjustedX = touchX - gestureTracker.stripScrollOffset
-            val count = candidates.size.coerceAtMost(16)
-            var hit: Int? = null
-            for (i in 0 until count) {
-                if (adjustedX in candidateItemLeft[i]..candidateItemRight[i]) {
-                    hit = i
-                    break
-                }
-            }
-            hit
+            CandidateMeasurementHelper.hitTestCandidate(
+                touchX = touchX,
+                scrollOffset = gestureTracker.stripScrollOffset,
+                count = candidates.size,
+                viewportLeft = keyAtlas.candidateViewportBounds.left,
+                viewportRight = keyAtlas.candidateViewportBounds.right,
+                candidateItemLeft = candidateItemLeft,
+                candidateItemRight = candidateItemRight,
+                candidateTextWidth = candidateTextWidth,
+                density = resources.displayMetrics.density
+            )
         }
     }
 
