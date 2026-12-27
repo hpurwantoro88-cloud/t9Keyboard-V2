@@ -169,7 +169,7 @@ class TouchGestureTracker(
             activePanelKey = null
             listener.onTouchStateChanged(null)
             listener.onLandscapePanelTouchStateChanged(null)
-            emojiGestureTracker.onDown(x, y, keyAtlas.emojiAtlas, longPressTimeoutMs, now)
+            emojiGestureTracker.onDown(x, y, keyAtlas.emojiAtlas, longPressTimeoutMs, now, event)
             return true
         }
 
@@ -254,7 +254,7 @@ class TouchGestureTracker(
             activePanelKey = null
             listener.onTouchStateChanged(null)
             listener.onLandscapePanelTouchStateChanged(null)
-            emojiGestureTracker.onDown(px, py, keyAtlas.emojiAtlas, longPressTimeoutMs, now)
+            emojiGestureTracker.onDown(px, py, keyAtlas.emojiAtlas, longPressTimeoutMs, now, event)
             return true
         }
 
@@ -340,7 +340,7 @@ class TouchGestureTracker(
                 touchDownY = touchDownY, dx = dx, dy = dy, distSq = distSq,
                 touchSlopPx = touchSlopPx, flickDistanceMinPx = flickDistanceMinPx,
                 emojiAtlas = keyAtlas.emojiAtlas, flickTriggered = flickTriggered,
-                onFlickTriggered = { flickTriggered = it }
+                onFlickTriggered = { flickTriggered = it }, event = event
             )
             return true
         }
@@ -418,7 +418,7 @@ class TouchGestureTracker(
             emojiGestureTracker.onUp(
                 dx = dx, dy = dy, distSq = distSq, touchSlopPx = touchSlopPx,
                 flickDistanceMinPx = flickDistanceMinPx, flickTriggered = flickTriggered,
-                emojiAtlas = keyAtlas.emojiAtlas
+                emojiAtlas = keyAtlas.emojiAtlas, event = event
             )
             resetTouchState()
             return true

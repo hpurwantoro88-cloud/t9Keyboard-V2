@@ -161,25 +161,26 @@ Row 3: [ABC]  <  [12 34] [     ␣ (Language)    ]  >  [↵ ENTER]
 
 ### 3.3. Page 4: In-Canvas Native Emoji Picker (`PAGE_4_EMOJI` / alias `PAGE_3_EMOJI`)
 
-Activated via Flick Down on `[ EN / ID ]`. Direct in-canvas rendering (`EmojiPageRenderer`) avoiding `RecyclerView` overhead, with dedicated enlarged `emojiGlyphPaint` (`24dp * rowScale`), `emoticonTextPaint` (`15.5dp * rowScale`), and `emojiTabTextPaint` (`15.5dp * rowScale`) for high legibility and wide 6-column touch targets.
+Activated via Flick Down on `[ EN / ID ]`. Direct in-canvas rendering (`EmojiPageRenderer`) avoiding `RecyclerView` overhead, with dedicated enlarged `emojiGlyphPaint` (`24dp * rowScale`), neutral-colored `emoticonTextPaint` (`15.5dp * rowScale`), and `emojiTabTextPaint` (`15.5dp * rowScale`), strip backdrops, dividers, dimmed inactive tab icons, slim vertical scrollbar thumb, and cached top/bottom fade gradients.
 
 ```text
 +-------------------------------------------------------------------------+
-| [🕒]  | [😀]  | [👋]  | [🐶]  | [🍔]  | [💡]  | [❤️]  | [;-)] |  <-- 8 Tabs
+| [🕒]  | [😀]  | [👋]  | [🐶]  | [🍔]  | [💡]  | [❤️]  | [;-)] |  <-- 8 Tabs (dimmed inactive)
 +-------------------------------------------------------------------------+
-|  😀   |  😃   |  😄   |  😁   |  😆   |  😅   |               |  <-- 6-Col Scrollable Grid
-|  :-)  |  :-(  |  ;-)  |  :-P  |  :-D  |  :-|  |               |      (4 Visible Rows = 24 Items)
-+-----------+------------------+----------------+---------------+
-| [ ABC ]   | [ 🕒 Recents ]   | [ ␣ Space ]    | [ ⌫ DEL ]     |  <-- Control Row
-+-----------+------------------+----------------+---------------+
+|  😀   |  😃   |  😄   |  😁   |  😆   |  😅   | |  <-- Adaptive Grid: 6×4 Portrait / 10×3 Landscape
+|  (>_<) |   ¯\_(ツ)_/¯   |  <33  |  </3  |     | |      (2-col span + auto-shrink for wide kaomoji)
++--------+--------+---------------------+--------+--------+
+| [ ABC ]| [?123] | [       ␣       ]   | [  ⌫  ]| [  ↵  ]|  <-- 5-Button Vector Control Row
++--------+--------+---------------------+--------+--------+
 ```
 
-- **Categories (8 Curated Tabs, default tab `1` = Smileys):** `Recents` (`🕒`), `Smileys` (`😀`), `People` (`👋`), `Animals` (`🐶`), `Food` (`🍔`), `Objects` (`💡`), `Symbols` (`❤️`), and classic SwiftKey-style text `Emoticons` (`;-)` — `:-)`, `:-(`, `;-)`, `:-P`, `:-D`, `:-|`, `:-*`, `:O`, `B-)`, `:-$`, `:3`, `:-/`, `:-[`, `:-\`, `O:-)`, `:'(`, `(^_-)`, `(-:`, `:-{`, `8-)`, `^O^`, `^_^`, `(^O^)`, `<3`, etc.); low-frequency groups (`Travel`, `Activities`, `Flags`) are omitted (`EmojiAtlas`, 6 columns × 4 visible rows).
+- **Categories (8 Curated Tabs, default tab `1` = Smileys, persists last tab outside incognito):** `Recents` (`🕒`), `Smileys` (`😀`), `People` (`👋`), `Animals` (`🐶`), `Food` (`🍔`), `Objects` (`💡`), `Symbols` (`❤️`), and classic SwiftKey-style text `Emoticons` (`;-)` — `:-)`, `:-(`, `;-)`, `:-P`, `:-D`, `:-|`, etc., including `¯\_(ツ)_/¯` recognized via `textEmoticonSet` with 2-column span & `measureText` auto-shrink); duplicate hearts/symbols removed from `Smileys` so `Smileys` and `Symbols` do not overlap; low-frequency groups (`Travel`, `Activities`, `Flags`) are omitted (`EmojiAtlas`, adaptive `6×4` portrait / `10×3` landscape when `width >= 560dp && height < 210dp`).
 - **Interactions (`EmojiGestureTracker`, `EmojiInteractionCoordinator`, `EmojiActionDispatcher`):**
-  - Tapping an emoji or text emoticon records it in in-memory `recentEmojis` (max 24), commits any active composing candidate (without space), commits the emoji/emoticon string, resets `lastSpaceTapTime`, and updates auto-caps.
-  - Vertical drag inside the grid scrolls rows; horizontal swipe (`LEFT` = next tab, `RIGHT` = previous tab) switches categories.
-  - Bottom controls (25% width each): `[ ABC ]` returns to `PAGE_0_TEXT`; `[ 🕒 Recents ]` switches to tab `0` and resets scroll; `[ ␣ Space ]` commits composing + space or commits/flushes multi-tap + `DoubleSpacePeriodHelper` + refreshes Idle NWP; `[ ⌫ DEL ]` supports tap, `50ms` repeat delete (whole-word after `1200ms`), and `UP`/`LEFT` (abort composing or delete preceding word) and `DOWN` (clear field) flicks.
-- **Pending Gaps:** `recentEmojis` is in-memory only (not persisted), Fitzpatrick skin-tone long-press modifier strip is not implemented, and `Paint.hasGlyph()` / `EmojiCompat` filtering, bitmap glyph caching, and `OverScroller` fling physics are not yet implemented.
+  - Tapping an emoji or text emoticon records it in `recentEmojis` (max 24, persisted via `SettingsObserver` when not incognito), commits any active composing candidate (without space), commits the emoji/emoticon string, resets `lastSpaceTapTime`, and updates auto-caps.
+  - Vertical drag inside the grid scrolls rows with `VelocityTracker` + `OverScroller` fling physics and per-tab scroll position retention; tightened horizontal swipe (`1.4× flickDistanceMinPx`, `1.6×` aspect ratio) switches categories.
+  - Bottom controls (weighted `16% / 15% / 35% / 17% / 17%`, all `>= 54dp` at `360dp`, bordered insets with `KeyboardVectorIcons`): `[ ABC ]` returns to `PAGE_0_TEXT`; `[ ?123 ]` jumps directly to `PAGE_2_EXT_SYM`; `[ ␣ ]` commits composing + space or commits/flushes multi-tap + `DoubleSpacePeriodHelper` (skipping hidden idle NWP refresh); `[ ⌫ ]` supports tap, `50ms` repeat delete (whole-word after `1200ms`), and `UP`/`LEFT` (abort composing or delete preceding word) and `DOWN` (clear field) flicks; `[ ↵ ]` invokes `EnterKeyHandler`.
+  - TalkBack (`KeyboardAccessibilityHelper`) exposes category tabs (with `isSelected`), visible grid cells clipped to `[gridTop, gridBottom)`, and all 5 control buttons; `Paint.hasGlyph()` filters unsupported glyphs on API 23+ (guarded by a reference glyph check).
+- **Pending Gaps:** Long-press Fitzpatrick skin-tone modifier strip and bitmap glyph caching are not yet implemented.
 
 ---
 
@@ -381,6 +382,6 @@ t9Keyboard-V2/
 - **Phase 1–5 Algorithm & Product Hardening (`v3.0.2+`):** Added `eval_harness --check-baseline` regression gate; removed `DynamicStore` OOV `hit_count` double-counting and normalized `findClosestWords()` spatial scale; added `SpatialScorer` online per-key EMA centroid adaptation (exact-match guarded, clamped `±18%`, auto-reset on layout shift), adaptive 2-edit recovery (`strokeLen >= 4`, `MAX_TWO_EDIT_BEAMS = 6`), and transposition/double-tap fallback; added `DawgEngine` adaptive bilingual language prior (`[0.20f, 0.78f]`) and separate `OPENT9T1` trigram Stupid Backoff (`en_trigrams.bin` / `id_trigrams.bin` + `tools/dawg_compiler/trigram_builder.cpp` + `expand_ngram_corpus.py`); added lock-free 8s Oboe audio auto-idle + shared FIFO async executor; synced `startup_language` changes through `switchLanguageTo`; enforced fail-fast `.env` release signing in `app/build.gradle.kts`; added `UserDictionaryActivity` JNI bindings/UI, complete `values-in/` `strings.xml` + `arrays.xml` localization parity (with hardcoded dialog/toast extraction), and `KeyboardAccessibilityHelper` (`ExploreByTouchHelper`) TalkBack support on `T9KeyboardView`.
 
 ### Pending / Known Gaps
-1. **Emoji Picker Completeness:** Persist `recentEmojis` (currently in-memory 24-item list), implement long-press Fitzpatrick skin-tone strip, add `Paint.hasGlyph()` / `EmojiCompat` filtering, bitmap glyph caching, and `OverScroller` fling physics.
+1. **Emoji Picker Completeness:** Implement long-press Fitzpatrick skin-tone strip and bitmap glyph caching (recent emoji/tab persistence, `Paint.hasGlyph()` filtering, `OverScroller` fling physics, adaptive `10×3` landscape grid, 5-button vector control bar, kaomoji 2-column span, and TalkBack virtual nodes are now implemented).
 2. **Settings Exposure:** Expose `Retroactive Un-Commit` (`DeleteController.handleDeleteTap(..., enableRetroactiveUncommit = false)`) in `preferences.xml`.
 3. **TalkBack on Rearrange View & External N-Gram Corpus:** Extend `ExploreByTouchHelper` to `RearrangeKeyboardView`, and ingest a large open-licensed conversational corpus via `tools/dawg_compiler/expand_ngram_corpus.py --corpus` to push Idle NWP past `>= 12%` Top-1.

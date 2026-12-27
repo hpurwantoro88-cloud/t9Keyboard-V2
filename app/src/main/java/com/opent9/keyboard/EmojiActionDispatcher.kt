@@ -1,11 +1,11 @@
 package com.opent9.keyboard
 
 import android.view.inputmethod.InputConnection
+import com.opent9.keyboard.ui.EmojiAtlas
 import com.opent9.keyboard.ui.KeyboardPage
-import com.opent9.keyboard.ui.T9KeyboardView
 
 /**
- * Handles emoji page actions: insertion, tab reset, space, and backspace.
+ * Handles emoji page actions: insertion, navigation (ABC / ?123), space, backspace, and enter.
  */
 object EmojiActionDispatcher {
 
@@ -30,7 +30,6 @@ object EmojiActionDispatcher {
     fun handleEmojiControl(
         controlIndex: Int,
         ic: InputConnection?,
-        keyboardView: T9KeyboardView,
         hasActiveComposing: Boolean,
         onSwitchToPage: (KeyboardPage) -> Unit,
         onCommitActiveCandidate: (Boolean) -> Unit,
@@ -41,25 +40,34 @@ object EmojiActionDispatcher {
             } else {
                 inputConn.commitText(" ", 1)
             }
+        },
+        onEnterTap: (InputConnection) -> Unit = { inputConn ->
+            if (hasActiveComposing) {
+                onCommitActiveCandidate(false)
+            }
+            inputConn.commitText("\n", 1)
         }
     ) {
         when (controlIndex) {
-            0 -> {
+            EmojiAtlas.CTRL_ABC -> {
                 onSwitchToPage(KeyboardPage.PAGE_0_TEXT)
             }
-            1 -> {
-                keyboardView.emojiAtlas.activeCategoryIndex = 0
-                keyboardView.gestureTracker.resetEmojiScroll()
-                keyboardView.invalidate()
+            EmojiAtlas.CTRL_SYMBOLS -> {
+                onSwitchToPage(KeyboardPage.PAGE_2_EXT_SYM)
             }
-            2 -> {
+            EmojiAtlas.CTRL_SPACE -> {
                 if (ic != null) {
                     onSpaceTap(ic)
                 }
             }
-            3 -> {
+            EmojiAtlas.CTRL_DEL -> {
                 if (ic != null) {
                     onDeleteTap(ic)
+                }
+            }
+            EmojiAtlas.CTRL_ENTER -> {
+                if (ic != null) {
+                    onEnterTap(ic)
                 }
             }
         }

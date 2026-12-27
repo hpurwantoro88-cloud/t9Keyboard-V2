@@ -212,13 +212,21 @@ class OpenT9InputMethodService : InputMethodService() {
                 onResetLastSpaceTime = { lastSpaceTapTime = 0L },
                 onUpdateAutoCaps = { updateAutoCaps(false) }
             )
+            if (!isIncognito) {
+                settingsObserver.saveRecentEmojis(keyboardView.emojiAtlas.recentEmojis)
+            }
+        }
+
+        keyboardView.onEmojiTabChangedAction = { tabIndex ->
+            if (!isIncognito) {
+                settingsObserver.saveLastEmojiTab(tabIndex)
+            }
         }
 
         keyboardView.onEmojiControlAction = { controlIndex ->
             EmojiActionDispatcher.handleEmojiControl(
                 controlIndex = controlIndex,
                 ic = currentInputConnection,
-                keyboardView = keyboardView,
                 hasActiveComposing = hasActiveComposing,
                 onSwitchToPage = { targetPage -> switchToPage(targetPage) },
                 onCommitActiveCandidate = { addSpace -> commitActiveCandidate(addSpace) },
@@ -259,8 +267,19 @@ class OpenT9InputMethodService : InputMethodService() {
                             isPasswordMode = isPasswordMode,
                             onUpdateAutoCaps = { updateAutoCaps(false) }
                         )
-                        refreshIdleNextWordSuggestions(ic, null)
                     }
+                },
+                onEnterTap = { ic ->
+                    lastSpaceTapTime = 0L
+                    commitMultiTapActive()
+                    flushMultiTapWord()
+                    enterKeyHandler.handleEnterTap(
+                        ic = ic,
+                        editorInfo = currentEditorInfo,
+                        hasActiveComposing = hasActiveComposing,
+                        onCommitActiveCandidate = { commitActiveCandidate(false) }
+                    )
+                    updateAutoCaps(false)
                 }
             )
         }
@@ -334,6 +353,7 @@ class OpenT9InputMethodService : InputMethodService() {
 
         isPasswordMode = EditorContextHelper.isPassword(info)
         isIncognito = EditorContextHelper.isIncognito(info)
+        keyboardView.setIncognitoMode(isIncognito)
         val isNumeric = EditorContextHelper.isNumeric(info)
         sessionTextT9Mode = if (isNumeric || isPasswordMode) false else settingsObserver.isDefaultT9()
 

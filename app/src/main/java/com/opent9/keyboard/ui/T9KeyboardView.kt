@@ -74,11 +74,17 @@ open class T9KeyboardView @JvmOverloads constructor(
         keyPressedPaint = keyPressedPaint,
         keyBackgroundPaint = keyBackgroundPaint,
         subTextPaint = subTextPaint,
-        primaryTextPaint = primaryTextPaint,
         emojiGlyphPaint = emojiGlyphPaint,
         emoticonTextPaint = emoticonTextPaint,
         emojiTabTextPaint = emojiTabTextPaint,
-        indicatorGlowPaint = indicatorGlowPaint
+        indicatorGlowPaint = indicatorGlowPaint,
+        stripBackgroundPaint = stripBackgroundPaint,
+        actionKeyPaint = page1KeyActionPaint,
+        keyBorderPaint = keyBorderPaint,
+        dividerPaint = dividerPaint,
+        iconPaint = iconPaint,
+        iconFillPaint = iconFillPaint,
+        backgroundColorProvider = { currentColors.background }
     )
     private val page1NumSymRenderer = Page1NumSymRenderer(
         backgroundPaint = backgroundPaint,
@@ -168,6 +174,7 @@ open class T9KeyboardView @JvmOverloads constructor(
     var onEmojiSelectedAction: ((String) -> Unit)? = null
     var onEmojiControlAction: ((Int) -> Unit)? = null
     var onEmojiDelFlickAction: ((FlickDirection) -> Unit)? = null
+    var onEmojiTabChangedAction: ((Int) -> Unit)? = null
     var onLandscapePanelAction: ((LandscapePanelAction) -> Unit)? = null
 
     var isDarkMode: Boolean = true
@@ -178,7 +185,12 @@ open class T9KeyboardView @JvmOverloads constructor(
     var settingsObserver: SettingsObserver? = null
         set(value) {
             field = value
-            value?.let { applyScrubSettings(it) }
+            value?.let {
+                applyScrubSettings(it)
+                emojiAtlas.loadRecentEmojis(it.getRecentEmojis())
+                emojiAtlas.activeCategoryIndex = it.getLastEmojiTab(EmojiAtlas.DEFAULT_ACTIVE_TAB)
+                    .coerceIn(0, emojiAtlas.categories.size - 1)
+            }
             updateThemeFromConfiguration(resources.configuration)
         }
 
@@ -188,13 +200,30 @@ open class T9KeyboardView @JvmOverloads constructor(
         isT9Mode = { isT9Mode },
         onKeyClick = { key -> onKeyTap(key, key.centerX, key.centerY) },
         onPillClick = { onPillTap() },
-        onPanelKeyClick = { panelKey -> onLandscapePanelKeyTap(panelKey) }
+        onPanelKeyClick = { panelKey -> onLandscapePanelKeyTap(panelKey) },
+        getEmojiScrollOffset = { gestureTracker.emojiScrollOffset },
+        onEmojiTabClick = { idx -> onEmojiCategoryTap(idx) },
+        onEmojiItemClick = { item ->
+            if (!gestureTracker.emojiGestureTracker.isIncognitoMode) {
+                emojiAtlas.recordRecentEmoji(item)
+            }
+            onEmojiTap(item)
+        },
+        onEmojiControlClick = { idx -> onEmojiControlTap(idx) }
     )
 
     init {
         isHapticFeedbackEnabled = true
+        gestureTracker.emojiGestureTracker.attachContext(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            emojiAtlas.filterUnsupportedGlyphs { glyph -> emojiGlyphPaint.hasGlyph(glyph) }
+        }
         androidx.core.view.ViewCompat.setAccessibilityDelegate(this, accessibilityHelper)
         updateThemeFromConfiguration(resources.configuration)
+    }
+
+    fun setIncognitoMode(incognito: Boolean) {
+        gestureTracker.emojiGestureTracker.isIncognitoMode = incognito
     }
 
     fun applyScrubSettings(observer: SettingsObserver) {
@@ -240,6 +269,7 @@ open class T9KeyboardView @JvmOverloads constructor(
             emojiTabTextPaint = emojiTabTextPaint
         )
 
+        emojiPageRenderer.invalidateCaches()
         invalidate()
     }
 
@@ -429,7 +459,8 @@ open class T9KeyboardView @JvmOverloads constructor(
                 activeTabIndex = activeEmojiTabIndex,
                 activeGridIndex = activeEmojiGridIndex,
                 activeControlIndex = activeEmojiControlIndex,
-                density = resources.displayMetrics.density
+                density = resources.displayMetrics.density,
+                imeAction = imeAction
             )
             return
         }
@@ -614,9 +645,24 @@ open class T9KeyboardView @JvmOverloads constructor(
         invalidate()
     }
 
+    override fun computeScroll() {
+        super.computeScroll()
+        if (keyAtlas.currentPage == KeyboardPage.PAGE_4_EMOJI &&
+            gestureTracker.emojiGestureTracker.computeScrollStep(emojiAtlas)
+        ) {
+            postInvalidateOnAnimation()
+        }
+    }
+
     override fun onEmojiCategoryTap(categoryIndex: Int) {
         playClickFeedback()
-        EmojiInteractionCoordinator.onCategoryTap(categoryIndex, emojiAtlas, { gestureTracker.resetEmojiScroll() }, { invalidate() })
+        EmojiInteractionCoordinator.onCategoryTap(
+            categoryIndex = categoryIndex,
+            emojiAtlas = emojiAtlas,
+            restoreTabScroll = { nextTab -> gestureTracker.emojiGestureTracker.restoreTabScroll(nextTab, emojiAtlas) },
+            invalidate = { invalidate() },
+            onTabChanged = onEmojiTabChangedAction
+        )
     }
 
     override fun onEmojiTap(emoji: String) {
@@ -627,12 +673,23 @@ open class T9KeyboardView @JvmOverloads constructor(
 
     override fun onEmojiControlTap(controlIndex: Int) {
         playClickFeedback()
-        EmojiInteractionCoordinator.onControlTap(controlIndex, keyAtlas, emojiAtlas, { gestureTracker.resetEmojiScroll() }, { invalidate() }, onEmojiControlAction)
+        EmojiInteractionCoordinator.onControlTap(
+            controlIndex = controlIndex,
+            keyAtlas = keyAtlas,
+            invalidate = { invalidate() },
+            onEmojiControlAction = onEmojiControlAction
+        )
     }
 
     override fun onEmojiPageSwipe(direction: FlickDirection) {
         playClickFeedback()
-        EmojiInteractionCoordinator.onPageSwipe(direction, emojiAtlas, { gestureTracker.resetEmojiScroll() }, { invalidate() })
+        EmojiInteractionCoordinator.onPageSwipe(
+            direction = direction,
+            emojiAtlas = emojiAtlas,
+            restoreTabScroll = { nextTab -> gestureTracker.emojiGestureTracker.restoreTabScroll(nextTab, emojiAtlas) },
+            invalidate = { invalidate() },
+            onTabChanged = onEmojiTabChangedAction
+        )
     }
 
     override fun onEmojiDelFlick(direction: FlickDirection) {

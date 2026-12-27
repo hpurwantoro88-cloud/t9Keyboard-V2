@@ -35,11 +35,12 @@ class EmojiPickerPageTest {
         // Position y=150f now maps to Row 1!
         assertEquals(6, emojiAtlas.findEmojiIndexAt(50f, 150f, scrollY = -135f))
 
-        // 3. Control row: starts at 660px, 4 buttons (each 270px wide)
-        assertEquals(0, emojiAtlas.findControlIndexAt(100f, 700f)) // ABC
-        assertEquals(1, emojiAtlas.findControlIndexAt(350f, 700f)) // Recents
-        assertEquals(2, emojiAtlas.findControlIndexAt(600f, 700f)) // Space
-        assertEquals(3, emojiAtlas.findControlIndexAt(900f, 700f)) // DEL
+        // 3. Control row: starts at 660px, 5 weighted buttons (ABC 16%, ?123 15%, Space 35%, DEL 17%, Enter 17%)
+        assertEquals(EmojiAtlas.CTRL_ABC, emojiAtlas.findControlIndexAt(100f, 700f))
+        assertEquals(EmojiAtlas.CTRL_SYMBOLS, emojiAtlas.findControlIndexAt(250f, 700f))
+        assertEquals(EmojiAtlas.CTRL_SPACE, emojiAtlas.findControlIndexAt(500f, 700f))
+        assertEquals(EmojiAtlas.CTRL_DEL, emojiAtlas.findControlIndexAt(800f, 700f))
+        assertEquals(EmojiAtlas.CTRL_ENTER, emojiAtlas.findControlIndexAt(1000f, 700f))
         assertNull(emojiAtlas.findControlIndexAt(100f, 500f)) // Above control row
 
         // 4. Recents recording
@@ -346,5 +347,165 @@ class EmojiPickerPageTest {
             assertTrue("'$item' should be recognized as a text emoticon", emojiAtlas.isTextEmoticon(item))
         }
         assertFalse("Standard Unicode emoji should not be marked as ASCII text emoticon", emojiAtlas.isTextEmoticon("😀"))
+
+        // Wide kaomoji starting with non-ASCII '¯' (U+00AF) must still be treated as text emoticon and span 2 columns
+        val shrug = "¯\\_(ツ)_/¯"
+        assertTrue("'$shrug' must be recognized as a text emoticon", emojiAtlas.isTextEmoticon(shrug))
+        assertEquals(2, emojiAtlas.getItemColSpan(shrug, emoticonTabIdx))
+        val shrugIdx = activeList.indexOf(shrug)
+        assertTrue(shrugIdx >= 0)
+        val shrugRow = emojiAtlas.getPackedRow(shrugIdx)
+        val shrugCol = emojiAtlas.getPackedCol(shrugIdx)
+        val scrollY = -(shrugRow * emojiAtlas.gridRowHeight)
+        val yCenter = emojiAtlas.gridTop + (0.5f * emojiAtlas.gridRowHeight)
+        assertEquals(shrugIdx, emojiAtlas.findEmojiIndexAt((shrugCol + 0.3f) * emojiAtlas.gridColWidth, yCenter, scrollY))
+        assertEquals(shrugIdx, emojiAtlas.findEmojiIndexAt((shrugCol + 1.7f) * emojiAtlas.gridColWidth, yCenter, scrollY))
+    }
+
+    @Test
+    fun testAdaptiveLandscapeGridAndNoDuplicateSymbols() {
+        val emojiAtlas = EmojiAtlas()
+
+        // Landscape wide (e.g. 760x180dp) switches to 10x3 grid
+        emojiAtlas.computeLayout(width = 760f * 2f, height = 180f * 2f, density = 2f)
+        assertEquals(EmojiAtlas.LANDSCAPE_COLS, emojiAtlas.gridCols)
+        assertEquals(EmojiAtlas.LANDSCAPE_VISIBLE_ROWS, emojiAtlas.visibleRows)
+        assertEquals(EmojiAtlas.CTRL_COUNT, emojiAtlas.controlRowBounds.size)
+
+        // Portrait (360x260dp) uses 6x4 grid and all 5 control buttons >= 54dp
+        emojiAtlas.computeLayout(width = 360f * 3f, height = 260f * 3f, density = 3f)
+        assertEquals(EmojiAtlas.PORTRAIT_COLS, emojiAtlas.gridCols)
+        assertEquals(EmojiAtlas.PORTRAIT_VISIBLE_ROWS, emojiAtlas.visibleRows)
+        for (i in 0 until EmojiAtlas.CTRL_COUNT) {
+            val widthDp = emojiAtlas.controlRowBounds[i].width() / 3f
+            assertTrue("Control button $i should be >= 54dp wide (got $widthDp)", widthDp >= 53.9f)
+        }
+
+        // Smileys and Symbols must not duplicate emojis
+        val smileysSet = emojiAtlas.smileysAndEmoticons.toSet()
+        val symbolsSet = emojiAtlas.symbolsList.toSet()
+        val overlap = smileysSet intersect symbolsSet
+        assertTrue("Smileys and Symbols must not overlap: $overlap", overlap.isEmpty())
+    }
+
+    @Test
+    fun testEmojiGlyphFilteringAndPersistenceAndControlRouting() {
+        val emojiAtlas = EmojiAtlas()
+        // Minimal font where reference emoji is unsupported must NOT wipe categories
+        val originalCount = emojiAtlas.smileysAndEmoticons.size
+        emojiAtlas.filterUnsupportedGlyphs { false }
+        assertEquals(originalCount, emojiAtlas.categoryEmojiStrings[1].size)
+
+        // Real font supporting 😀 but missing 🫠 filters out 🫠
+        emojiAtlas.filterUnsupportedGlyphs { it != "🫠" }
+        assertFalse(emojiAtlas.categoryEmojiStrings[1].contains("🫠"))
+        assertTrue(emojiAtlas.categoryEmojiStrings[1].contains("😀"))
+
+        // loadRecentEmojis restores unique list capped at MAX_RECENTS
+        emojiAtlas.loadRecentEmojis(listOf("🚀", "🔥", "🚀", " "))
+        assertEquals(listOf("🚀", "🔥"), emojiAtlas.recentEmojis)
+
+        // CTRL_SYMBOLS navigates to PAGE_2_EXT_SYM and CTRL_ENTER triggers onEnterTap
+        val ic = mockk<InputConnection>(relaxed = true)
+        var switchedPage: KeyboardPage? = null
+        var enterCalled = false
+        EmojiActionDispatcher.handleEmojiControl(
+            controlIndex = EmojiAtlas.CTRL_SYMBOLS,
+            ic = ic,
+            hasActiveComposing = false,
+            onSwitchToPage = { switchedPage = it },
+            onCommitActiveCandidate = {},
+            onDeleteTap = {}
+        )
+        assertEquals(KeyboardPage.PAGE_2_EXT_SYM, switchedPage)
+
+        EmojiActionDispatcher.handleEmojiControl(
+            controlIndex = EmojiAtlas.CTRL_ENTER,
+            ic = ic,
+            hasActiveComposing = false,
+            onSwitchToPage = {},
+            onCommitActiveCandidate = {},
+            onDeleteTap = {},
+            onEnterTap = { enterCalled = true }
+        )
+        assertTrue(enterCalled)
+    }
+
+    @Test
+    fun testEmojiTabScrollPersistenceAndIncognitoGuard() {
+        val keyAtlas = KeyAtlas()
+        keyAtlas.computeGeometry(1080f, 780f, 3f)
+        keyAtlas.updatePageLayout(KeyboardPage.PAGE_4_EMOJI)
+        val emojiAtlas = keyAtlas.emojiAtlas
+        emojiAtlas.activeCategoryIndex = 1 // Smileys
+
+        val listener = object : TouchGestureListener {
+            override fun onKeyTap(key: KeyInfo, touchX: Float, touchY: Float) {}
+            override fun onKeyFlick(key: KeyInfo, direction: FlickDirection) {}
+            override fun onKeyLongPress(key: KeyInfo) {}
+            override fun onSpaceScrub(steps: Int) {}
+            override fun onPillTap() {}
+            override fun onCandidateTap(index: Int) {}
+            override fun onStripScroll(newScrollOffset: Float) {}
+            override fun onTouchStateChanged(activeKeyId: Int?) {}
+        }
+        val tracker = TouchGestureTracker(keyAtlas, listener)
+        val t0 = 1000L
+
+        // Scroll Smileys down
+        tracker.onTouchEvent(MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, 500f, 450f, 0)) { null }
+        tracker.onTouchEvent(MotionEvent.obtain(t0, t0 + 50, MotionEvent.ACTION_MOVE, 500f, 250f, 0)) { null }
+        tracker.onTouchEvent(MotionEvent.obtain(t0, t0 + 80, MotionEvent.ACTION_UP, 500f, 250f, 0)) { null }
+        val savedSmileysScroll = tracker.emojiScrollOffset
+        assertTrue(savedSmileysScroll < 0f)
+
+        // Switch to Emoticons tab and back -> Smileys scroll is restored
+        emojiAtlas.activeCategoryIndex = EmojiAtlas.EMOTICONS_TAB_INDEX
+        tracker.emojiGestureTracker.restoreTabScroll(EmojiAtlas.EMOTICONS_TAB_INDEX, emojiAtlas)
+        assertEquals(0f, tracker.emojiScrollOffset, 0.01f)
+        emojiAtlas.activeCategoryIndex = 1
+        tracker.emojiGestureTracker.restoreTabScroll(1, emojiAtlas)
+        assertEquals(savedSmileysScroll, tracker.emojiScrollOffset, 0.01f)
+
+        // Incognito mode does not mutate recents
+        val beforeRecent = emojiAtlas.recentEmojis.toList()
+        tracker.emojiGestureTracker.isIncognitoMode = true
+        tracker.onTouchEvent(MotionEvent.obtain(t0 + 200, t0 + 200, MotionEvent.ACTION_DOWN, 50f, 150f, 0)) { null }
+        tracker.onTouchEvent(MotionEvent.obtain(t0 + 200, t0 + 240, MotionEvent.ACTION_UP, 50f, 150f, 0)) { null }
+        assertEquals(beforeRecent, emojiAtlas.recentEmojis)
+    }
+
+    @Test
+    fun testEmojiTalkBackExposesTabsGridAndControls() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val view = T9KeyboardView(context)
+        view.layout(0, 0, 1080, 780)
+        view.keyAtlas.updatePageLayout(KeyboardPage.PAGE_4_EMOJI)
+
+        val helper = KeyboardAccessibilityHelper(
+            host = view,
+            keyAtlas = view.keyAtlas,
+            isT9Mode = { true },
+            onKeyClick = {},
+            onPillClick = {},
+            onPanelKeyClick = {}
+        )
+        val ids = mutableListOf<Int>()
+        helper.collectVisibleVirtualViews(ids)
+        assertEquals(8, ids.count { it in KeyboardAccessibilityHelper.EMOJI_TAB_ID_BASE until KeyboardAccessibilityHelper.EMOJI_CTRL_ID_BASE })
+        assertEquals(5, ids.count { it in KeyboardAccessibilityHelper.EMOJI_CTRL_ID_BASE until KeyboardAccessibilityHelper.EMOJI_GRID_ID_BASE })
+        assertTrue(ids.count { it >= KeyboardAccessibilityHelper.EMOJI_GRID_ID_BASE } >= 18)
+    }
+
+    @Test
+    fun testSettingsObserverPersistsRecentEmojisAndLastTab() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
+        prefs.edit().clear().commit()
+        val observer = com.opent9.keyboard.settings.SettingsObserver(context)
+        observer.saveRecentEmojis(listOf("🔥", "¯\\_(ツ)_/¯", "😀"))
+        observer.saveLastEmojiTab(7)
+        assertEquals(listOf("🔥", "¯\\_(ツ)_/¯", "😀"), observer.getRecentEmojis())
+        assertEquals(7, observer.getLastEmojiTab())
     }
 }

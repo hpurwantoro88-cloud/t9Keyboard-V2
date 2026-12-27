@@ -59,7 +59,7 @@ object KeyboardThemeApplier {
         page1SymTextPaint.color = colors.page1SymText
         page1SmallTextPaint.color = colors.page1SmallText
         emojiGlyphPaint?.color = colors.primaryText
-        emoticonTextPaint?.color = colors.pillText
+        emoticonTextPaint?.color = colors.primaryText
         emojiTabTextPaint?.color = colors.primaryText
     }
 }

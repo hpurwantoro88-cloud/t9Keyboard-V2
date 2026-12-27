@@ -102,8 +102,23 @@ class SettingsObserver(
         val raw = prefs.getString(KeyboardLayoutConfig.PREF_KEY, null)
         return KeyboardLayoutConfig.deserialize(raw)
     }
+    fun getRecentEmojis(): List<String> {
+        val raw = prefs.getString(PREF_RECENT_EMOJIS, null) ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        return raw.split(RECENT_EMOJI_SEP).filter { it.isNotBlank() }
+    }
+    fun saveRecentEmojis(emojis: List<String>) {
+        prefs.edit().putString(PREF_RECENT_EMOJIS, emojis.joinToString(RECENT_EMOJI_SEP)).apply()
+    }
+    fun getLastEmojiTab(defaultTab: Int = 1): Int = prefs.getInt(PREF_LAST_EMOJI_TAB, defaultTab)
+    fun saveLastEmojiTab(tabIndex: Int) {
+        prefs.edit().putInt(PREF_LAST_EMOJI_TAB, tabIndex).apply()
+    }
 
     companion object {
         const val DEFAULT_TOUCH_SIGMA_DP = 16.0f
+        const val PREF_RECENT_EMOJIS = "emoji_recents_v1"
+        const val PREF_LAST_EMOJI_TAB = "emoji_last_tab_v1"
+        private const val RECENT_EMOJI_SEP = "\u001F"
     }
 }

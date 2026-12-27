@@ -8,14 +8,16 @@ object EmojiInteractionCoordinator {
     fun onCategoryTap(
         categoryIndex: Int,
         emojiAtlas: EmojiAtlas,
-        resetEmojiScroll: () -> Unit,
-        invalidate: () -> Unit
+        restoreTabScroll: (Int) -> Unit,
+        invalidate: () -> Unit,
+        onTabChanged: ((Int) -> Unit)? = null
     ) {
         val maxTab = emojiAtlas.categories.size - 1
         val safeIndex = categoryIndex.coerceIn(0, maxTab)
         if (safeIndex != emojiAtlas.activeCategoryIndex) {
             emojiAtlas.activeCategoryIndex = safeIndex
-            resetEmojiScroll()
+            restoreTabScroll(safeIndex)
+            onTabChanged?.invoke(safeIndex)
         }
         invalidate()
     }
@@ -23,28 +25,24 @@ object EmojiInteractionCoordinator {
     fun onControlTap(
         controlIndex: Int,
         keyAtlas: KeyAtlas,
-        emojiAtlas: EmojiAtlas,
-        resetEmojiScroll: () -> Unit,
         invalidate: () -> Unit,
         onEmojiControlAction: ((Int) -> Unit)?
     ) {
         when (controlIndex) {
-            0 -> {
+            EmojiAtlas.CTRL_ABC -> {
                 keyAtlas.updatePageLayout(KeyboardPage.PAGE_0_TEXT)
                 invalidate()
-                onEmojiControlAction?.invoke(0)
+                onEmojiControlAction?.invoke(EmojiAtlas.CTRL_ABC)
             }
-            1 -> {
-                emojiAtlas.activeCategoryIndex = 0
-                resetEmojiScroll()
+            EmojiAtlas.CTRL_SYMBOLS -> {
+                keyAtlas.updatePageLayout(KeyboardPage.PAGE_2_EXT_SYM)
                 invalidate()
-                onEmojiControlAction?.invoke(1)
+                onEmojiControlAction?.invoke(EmojiAtlas.CTRL_SYMBOLS)
             }
-            2 -> {
-                onEmojiControlAction?.invoke(2)
-            }
-            3 -> {
-                onEmojiControlAction?.invoke(3)
+            EmojiAtlas.CTRL_SPACE,
+            EmojiAtlas.CTRL_DEL,
+            EmojiAtlas.CTRL_ENTER -> {
+                onEmojiControlAction?.invoke(controlIndex)
             }
         }
     }
@@ -52,8 +50,9 @@ object EmojiInteractionCoordinator {
     fun onPageSwipe(
         direction: FlickDirection,
         emojiAtlas: EmojiAtlas,
-        resetEmojiScroll: () -> Unit,
-        invalidate: () -> Unit
+        restoreTabScroll: (Int) -> Unit,
+        invalidate: () -> Unit,
+        onTabChanged: ((Int) -> Unit)? = null
     ) {
         val maxTab = emojiAtlas.categories.size - 1
         when (direction) {
@@ -61,7 +60,8 @@ object EmojiInteractionCoordinator {
                 val next = (emojiAtlas.activeCategoryIndex + 1).coerceAtMost(maxTab)
                 if (next != emojiAtlas.activeCategoryIndex) {
                     emojiAtlas.activeCategoryIndex = next
-                    resetEmojiScroll()
+                    restoreTabScroll(next)
+                    onTabChanged?.invoke(next)
                     invalidate()
                 }
             }
@@ -69,7 +69,8 @@ object EmojiInteractionCoordinator {
                 val prev = (emojiAtlas.activeCategoryIndex - 1).coerceAtLeast(0)
                 if (prev != emojiAtlas.activeCategoryIndex) {
                     emojiAtlas.activeCategoryIndex = prev
-                    resetEmojiScroll()
+                    restoreTabScroll(prev)
+                    onTabChanged?.invoke(prev)
                     invalidate()
                 }
             }
