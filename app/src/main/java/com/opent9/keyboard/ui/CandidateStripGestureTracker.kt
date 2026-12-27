@@ -11,7 +11,8 @@ class CandidateStripGestureTracker(
 ) {
     var stripScrollOffset = 0f
         private set
-    var maxStripScroll = 0f // negative or 0
+    var minStripScroll = 0f // negative or 0 (pan left to see #3+)
+    var maxStripScroll = 0f // positive or 0 (pan right to see long #1)
     private var stripStartScrollX = 0f
     var isCandidateStripTouch = false
         private set
@@ -59,7 +60,7 @@ class CandidateStripGestureTracker(
             handler.removeCallbacks(candidateLongPressRunnable)
             activeCandidateIndex = null
         }
-        val newOffset = (stripStartScrollX + dx).coerceIn(maxStripScroll, 0f)
+        val newOffset = (stripStartScrollX + dx).coerceIn(minStripScroll, maxStripScroll)
         stripScrollOffset = newOffset
         listener.onStripScroll(newOffset)
     }
@@ -87,8 +88,8 @@ class CandidateStripGestureTracker(
         isCandidateStripTouch = false
     }
 
-    fun resetScroll() {
-        stripScrollOffset = 0f
+    fun resetScroll(initialOffset: Float = 0f) {
+        stripScrollOffset = initialOffset
     }
 
     fun cancel() {

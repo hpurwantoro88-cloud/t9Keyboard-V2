@@ -358,33 +358,59 @@ def extract_from_phrases(
     return bigrams, trigrams
 
 
+def load_excluded_sentences(eval_path: pathlib.Path | None) -> set[str]:
+    excluded: set[str] = set()
+    if not eval_path or not eval_path.exists():
+        return excluded
+    with eval_path.open("r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            t = line.strip()
+            if not t or t.startswith("#"):
+                continue
+            tokens = [m.group(0).lower() for m in TOKEN_RE.finditer(t)]
+            if tokens:
+                excluded.add(" ".join(tokens))
+    return excluded
+
+
 def extract_from_corpus(
     corpus_path: pathlib.Path,
     min_count: int,
     max_bigrams: int,
     max_trigrams: int,
+    exclude_sentences: set[str] | None = None,
+    scale: float = 1.0,
 ) -> tuple[dict[tuple[str, str], float], dict[tuple[str, str, str], float]]:
     bg_counts: collections.Counter[tuple[str, str]] = collections.Counter()
     tg_counts: collections.Counter[tuple[str, str, str]] = collections.Counter()
+    skipped_eval = 0
 
     with corpus_path.open("r", encoding="utf-8", errors="ignore") as f:
         for line in f:
+            if "http://" in line or "https://" in line or "www." in line or "@" in line:
+                continue
             for sent in SENT_SPLIT_RE.split(line):
                 tokens = [m.group(0).lower() for m in TOKEN_RE.finditer(sent)]
                 if len(tokens) < 2:
+                    continue
+                if exclude_sentences and " ".join(tokens) in exclude_sentences:
+                    skipped_eval += 1
                     continue
                 for i in range(len(tokens) - 1):
                     bg_counts[(tokens[i], tokens[i + 1])] += 1
                 for i in range(len(tokens) - 2):
                     tg_counts[(tokens[i], tokens[i + 1], tokens[i + 2])] += 1
 
+    if skipped_eval:
+        print(f"  Skipped {skipped_eval} sentences matching held-out eval set")
+
     bigrams = {
-        k: float(v)
+        k: float(v) * scale
         for k, v in bg_counts.most_common(max_bigrams)
         if v >= min_count
     }
     trigrams = {
-        k: float(v)
+        k: float(v) * scale
         for k, v in tg_counts.most_common(max_trigrams)
         if v >= min_count
     }
@@ -429,6 +455,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="OpenT9 N-gram corpus extractor & bootstrapper")
     parser.add_argument("--bootstrap", action="store_true", help="Generate conversational EN/ID trigram TSVs and merge complementary bigrams")
     parser.add_argument("--corpus", type=pathlib.Path, help="Optional plain-text open-licensed corpus path")
+    parser.add_argument("--exclude-eval", type=pathlib.Path, help="Held-out eval sentences file to exclude")
+    parser.add_argument("--scale", type=float, default=1.0, help="Weight multiplier for extracted counts")
     parser.add_argument("--bigrams-out", type=pathlib.Path)
     parser.add_argument("--trigrams-out", type=pathlib.Path)
     parser.add_argument("--min-count", type=int, default=3)
@@ -457,7 +485,11 @@ def main() -> None:
     if args.corpus:
         if not args.corpus.exists():
             raise SystemExit(f"Corpus not found: {args.corpus}")
-        bigrams, trigrams = extract_from_corpus(args.corpus, args.min_count, args.max_bigrams, args.max_trigrams)
+        excluded = load_excluded_sentences(args.exclude_eval)
+        bigrams, trigrams = extract_from_corpus(
+            args.corpus, args.min_count, args.max_bigrams, args.max_trigrams,
+            exclude_sentences=excluded, scale=args.scale
+        )
         if args.bigrams_out:
             write_bigrams(args.bigrams_out, bigrams, f"Extracted bigrams from {args.corpus.name}")
         if args.trigrams_out:

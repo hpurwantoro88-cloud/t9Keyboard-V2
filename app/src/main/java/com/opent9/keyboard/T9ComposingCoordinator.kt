@@ -47,10 +47,12 @@ class T9ComposingCoordinator(
     private val clearWordCorrection: () -> Unit,
     private val refreshIdleNextWord: (InputConnection?, String?) -> Unit = { _, _ -> }
 ) {
+    private var activeContextPrev2Word: String? = null
     private var activeContextPrevWord: String? = null
 
     fun prepareComposingContext(ic: InputConnection?) {
         val ctx = PredictionContextHelper.extractContext(ic)
+        activeContextPrev2Word = ctx.prev2Word
         activeContextPrevWord = ctx.prevWord
         NativeEngineBridge.setContextWords(ctx.prev2Word, ctx.prevWord)
         if (ctx.isSentenceStart && NativeEngineBridge.isBilingualEnabled) {
@@ -76,7 +78,7 @@ class T9ComposingCoordinator(
         ic.commitText(textToCommit, 1)
 
         setLastSpaceTapTime(if (addSpace) System.currentTimeMillis() else 0L)
-        finishWordCommit(ic, word, ctx.prevWord, addSpace, emptyList())
+        finishWordCommit(ic, word, ctx.prev2Word, ctx.prevWord, addSpace, emptyList())
     }
 
     fun commitActiveCandidate(addSpace: Boolean) {
@@ -119,12 +121,13 @@ class T9ComposingCoordinator(
         ic.commitText(textToCommit, 1)
 
         setLastSpaceTapTime(if (addSpace) System.currentTimeMillis() else 0L)
-        finishWordCommit(ic, word, activeContextPrevWord, addSpace, digitsSnapshot, usageWeight)
+        finishWordCommit(ic, word, activeContextPrev2Word, activeContextPrevWord, addSpace, digitsSnapshot, usageWeight)
     }
 
     private fun finishWordCommit(
         ic: InputConnection,
         word: String,
+        prev2Word: String?,
         prevWord: String?,
         addSpace: Boolean,
         digitsSnapshot: List<Int>,
@@ -132,7 +135,11 @@ class T9ComposingCoordinator(
     ) {
         getDeleteController().recordCommit(word, digitsSnapshot)
         getLearnedWordsRepository().recordWordUsage(word, isIncognito(), usageWeight)
+        if (usageWeight > 1) {
+            getLearnedWordsRepository().recordExplicitPick(word, isIncognito())
+        }
         getLearnedWordsRepository().recordBigramUsage(prevWord, word, isIncognito())
+        getLearnedWordsRepository().recordTrigramUsage(prev2Word, prevWord, word, isIncognito())
         if (!isIncognito() && NativeEngineBridge.isBilingualEnabled) {
             NativeEngineBridge.notifyCommittedWordLanguage(word, isSentenceEnd = false)
         }
@@ -228,6 +235,7 @@ class T9ComposingCoordinator(
         getMultiTapController().reset()
         NativeEngineBridge.resetT9()
         NativeEngineBridge.setContextWords(null, null)
+        activeContextPrev2Word = null
         activeContextPrevWord = null
         currentComposingDigits.clear()
         currentComposingStrokes.clear()
@@ -254,6 +262,7 @@ class T9ComposingCoordinator(
 
         getLearnedWordsRepository().recordWordUsage(word, isIncognito())
         getLearnedWordsRepository().recordBigramUsage(activeContextPrevWord, word, isIncognito())
+        getLearnedWordsRepository().recordTrigramUsage(activeContextPrev2Word, activeContextPrevWord, word, isIncognito())
 
         val shiftController = getShiftController()
         shiftController.onCharacterCommitted()

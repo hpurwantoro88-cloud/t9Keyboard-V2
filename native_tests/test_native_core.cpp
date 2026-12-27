@@ -1213,6 +1213,7 @@ int main() {
         assert(lexMgr.switchLanguage("ID"));
         assert(ngram.setNgramData(lexMgr.getActiveNgramData(), lexMgr.getActiveNgramSize()));
         engine.setLexiconData(idBuffer.data(), idBuffer.size());
+        engine.setPrimaryIsIndonesian(true);
         engine.setNgramEngine(&ngram);
         engine.setTrigramEngine(&idTg);
         cnt = engine.getNextWordCandidates("selamat", "ulang", monoCfg, tgOut, MAX_CANDIDATES);
@@ -1224,6 +1225,139 @@ int main() {
         engine.setTrigramEngine(nullptr);
     }
     std::cout << "[PASS] Test 30: OPENT9T1 trigram NWP, version check, and Stupid Backoff verified" << std::endl;
+
+    // Test 31: DynamicStore personal trigrams (.trigrams persistence), explicit pick timestamp,
+    //          Indonesian morphology (assimilation + slang gating), and structural typo recovery
+    {
+        const char* storePath = "/tmp/test_opent9_phase2_store.dat";
+        std::remove(storePath);
+        std::remove("/tmp/test_opent9_phase2_store.dat.bigrams");
+        std::remove("/tmp/test_opent9_phase2_store.dat.trigrams");
+
+        DynamicStore pStore;
+        assert(pStore.init(storePath));
+        uint64_t nowTs = 1750000000ULL;
+        assert(pStore.recordTrigram("nanti", "kita", "ketemuan", nowTs));
+        assert(pStore.recordTrigram("nanti", "kita", "ketemuan", nowTs + 1));
+        assert(pStore.recordExplicitPick("ketemuan", nowTs + 2));
+        assert(pStore.getExplicitPickTimestamp("ketemuan") == nowTs + 2);
+        assert(pStore.getExplicitPickTimestamp("belumdipilih") == 0);
+        assert(pStore.save());
+
+        DynamicStore reloaded;
+        assert(reloaded.init(storePath));
+        assert(reloaded.getTrigramCount() == 1);
+        DynamicStore::DynamicBigramMatch triMatches[8];
+        int triCnt = reloaded.findNextWordsByTrigram("nanti", "kita", nowTs + 10, 30, triMatches, 8);
+        assert(triCnt == 1 && std::strcmp(triMatches[0].word, "ketemuan") == 0);
+        reloaded.removeWord("ketemuan");
+        assert(reloaded.findNextWordsByTrigram("nanti", "kita", nowTs + 11, 30, triMatches, 8) == 0);
+        reloaded.reset();
+        assert(reloaded.getTrigramCount() == 0);
+
+        // Indonesian colloquial affixed word present via curated lexicon + morphology fallback
+        NativeConfig morphCfg = g_config;
+        morphCfg.bilingual_enabled = 0;
+        morphCfg.slang_boost_enabled = 1;
+        engine.setLexiconData(idBuffer.data(), idBuffer.size());
+        engine.setPrimaryIsIndonesian(true);
+        engine.reset();
+        const int ngirimnyaDigits[] = {6, 4, 4, 7, 4, 6, 6, 9, 2};
+        for (int d : ngirimnyaDigits) {
+            engine.pushStroke(d, 0, 0, scorer, morphCfg);
+        }
+        bool foundNgirimnya = false;
+        for (uint8_t i = 0; i < engine.getCandidateCount(); ++i) {
+            if (std::strcmp(engine.getCandidates()[i].word, "ngirimnya") == 0) foundNgirimnya = true;
+        }
+        assert(foundNgirimnya);
+
+        // Structural typo recovery: middle transposition for "selamat" (7352628 -> swap 5,2 -> 7325628)
+        engine.reset();
+        const int transposed[] = {7, 3, 2, 5, 6, 2, 8};
+        for (int d : transposed) engine.pushStroke(d, 0, 0, scorer, morphCfg);
+        bool foundSelamatTrans = false;
+        for (uint8_t i = 0; i < engine.getCandidateCount(); ++i) {
+            if (std::strcmp(engine.getCandidates()[i].word, "selamat") == 0) foundSelamatTrans = true;
+        }
+        assert(foundSelamatTrans);
+
+        // Structural typo recovery: omission for "selamat" (752628 "slamat" exact rare match keeps #1, "selamat" rescued at #2!)
+        engine.reset();
+        const int omitted[] = {7, 5, 2, 6, 2, 8};
+        for (int d : omitted) engine.pushStroke(d, 0, 0, scorer, morphCfg);
+        assert(engine.getCandidateCount() >= 2);
+        assert(std::strcmp(engine.getCandidates()[0].word, "slamat") == 0);
+        assert(std::strcmp(engine.getCandidates()[1].word, "selamat") == 0);
+
+        // Audit regression: removeWord() clears explicitPickTimestamp
+        assert(pStore.recordExplicitPick("ketemuan", nowTs + 20));
+        assert(pStore.getExplicitPickTimestamp("ketemuan") == nowTs + 20);
+        assert(pStore.removeWord("ketemuan"));
+        assert(pStore.getExplicitPickTimestamp("ketemuan") == 0);
+
+        // Audit regression: case-insensitive dedup in recordTrigram & recordBigram (use non-deleted word "bahagia")
+        assert(pStore.recordTrigram("hari", "saya", "Bahagia", nowTs + 30));
+        assert(pStore.recordTrigram("hari", "saya", "bahagia", nowTs + 31));
+        assert(pStore.getTrigramCount() == 2); // 1 for ("nanti","kita") + 1 deduped for ("hari","saya")
+        DynamicStore::DynamicBigramMatch tgDupCheck[8];
+        int tgDupCnt = pStore.findNextWordsByTrigram("hari", "saya", nowTs + 31, 30, tgDupCheck, 8);
+        assert(tgDupCnt == 1 && tgDupCheck[0].hit_count == 2);
+        assert(pStore.recordBigram("selamat", "Pagi", nowTs + 32));
+        assert(pStore.recordBigram("selamat", "pagi", nowTs + 33));
+        DynamicStore::DynamicBigramMatch bgDupCheck[8];
+        int bgDupCnt = pStore.findNextWords("selamat", nowTs + 34, 30, bgDupCheck, 8);
+        assert(bgDupCnt == 1 && bgDupCheck[0].hit_count == 2);
+
+        // Audit regression: DynamicStore user word (score < 2.8) must NOT trigger hasOnlyRareExact typo injection
+        {
+            DynamicStore uStore;
+            const char* uPath = "/tmp/test_opent9_user_rare.dat";
+            std::remove(uPath);
+            std::remove("/tmp/test_opent9_user_rare.dat.bigrams");
+            std::remove("/tmp/test_opent9_user_rare.dat.trigrams");
+            assert(uStore.init(uPath));
+            assert(uStore.recordUsage("zqxvk", nowTs + 40, 1));
+            engine.setDynamicStore(&uStore);
+            engine.reset();
+            const int customDigits[] = {9, 7, 9, 8, 5}; // zqxvk (no static collision)
+            for (int d : customDigits) engine.pushStroke(d, 0, 0, scorer, morphCfg);
+            assert(engine.getCandidateCount() == 1 && std::strcmp(engine.getCandidates()[0].word, "zqxvk") == 0);
+            engine.setDynamicStore(nullptr);
+        }
+
+        // Audit regression: Bilingual exact match (735228 "sekacu") must NOT be displaced by completion ("pelacur")
+        {
+            NativeConfig biCfg = g_config;
+            biCfg.bilingual_enabled = 1;
+            engine.setLexiconData(idBuffer.data(), idBuffer.size());
+            engine.setPrimaryIsIndonesian(true);
+            engine.setSecondaryLexiconData(enBuffer.data(), enBuffer.size());
+            engine.setSecondaryIsIndonesian(false);
+            engine.reset();
+            const int sekacuDigits[] = {7, 3, 5, 2, 2, 8};
+            for (int d : sekacuDigits) engine.pushStroke(d, 0, 0, scorer, biCfg);
+            assert(engine.getCandidateCount() >= 1);
+            assert(std::strcmp(engine.getCandidates()[0].word, "sekacu") == 0);
+        }
+
+        // Audit regression: 1-digit substitution near END of long word ("pemerintah" -> replace 't'(8) at idx 8 with '5')
+        {
+            NativeConfig monoId = g_config;
+            monoId.bilingual_enabled = 0;
+            engine.setLexiconData(idBuffer.data(), idBuffer.size());
+            engine.setPrimaryIsIndonesian(true);
+            engine.reset();
+            const int longTypo[] = {7, 3, 6, 3, 7, 4, 6, 5, 2, 4}; // p(7)e(3)m(6)e(3)r(7)i(4)n(6)t->5 a(2)h(4)
+            for (int d : longTypo) engine.pushStroke(d, 0, 0, scorer, monoId);
+            bool foundPem = false;
+            for (uint8_t i = 0; i < engine.getCandidateCount(); ++i) {
+                if (std::strcmp(engine.getCandidates()[i].word, "pemerintah") == 0) foundPem = true;
+            }
+            assert(foundPem);
+        }
+    }
+    std::cout << "[PASS] Test 31: Personal trigrams, explicit pick, ID morph & structural typo recovery verified" << std::endl;
 
     std::cout << "\n========================================" << std::endl;
     std::cout << "ALL OPENT9 CORE C++ TESTS PASSED!" << std::endl;

@@ -106,16 +106,66 @@ struct LexiconLookup {
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::cerr << "Usage: ngram_builder <lexicon_v2.dawg> <output.bin> <bigrams_1.tsv> [bigrams_2.tsv ...]\n";
+        std::cerr << "Usage: ngram_builder [--smooth-k K] [--virtual-vocab V] [--max-per-prev M] <lexicon_v2.dawg> <output.bin> <bigrams_1.tsv> [bigrams_2.tsv ...]\n";
+        return 1;
+    }
+
+    double smoothK = 200.0;
+    double virtualVocab = 18.0;
+    size_t maxPerPrev = 0; // 0 = unlimited
+    int argIdx = 1;
+    while (argIdx < argc && argv[argIdx][0] == '-' && argv[argIdx][1] == '-') {
+        std::string flag = argv[argIdx];
+        if (flag == "--smooth-k" && argIdx + 1 < argc) {
+            try {
+                smoothK = std::stod(argv[++argIdx]);
+            } catch (...) {
+                std::cerr << "Invalid --smooth-k value: " << argv[argIdx] << "\n";
+                return 1;
+            }
+            if (!std::isfinite(smoothK) || smoothK <= 0.0) {
+                std::cerr << "--smooth-k must be a finite number > 0\n";
+                return 1;
+            }
+        } else if (flag == "--virtual-vocab" && argIdx + 1 < argc) {
+            try {
+                virtualVocab = std::stod(argv[++argIdx]);
+            } catch (...) {
+                std::cerr << "Invalid --virtual-vocab value: " << argv[argIdx] << "\n";
+                return 1;
+            }
+            if (!std::isfinite(virtualVocab) || virtualVocab <= 0.0) {
+                std::cerr << "--virtual-vocab must be a finite number > 0\n";
+                return 1;
+            }
+        } else if (flag == "--max-per-prev" && argIdx + 1 < argc) {
+            std::string raw = argv[++argIdx];
+            if (raw.empty() || raw[0] == '-') {
+                std::cerr << "--max-per-prev must be a non-negative integer\n";
+                return 1;
+            }
+            try {
+                maxPerPrev = static_cast<size_t>(std::stoul(raw));
+            } catch (...) {
+                std::cerr << "Invalid --max-per-prev value: " << raw << "\n";
+                return 1;
+            }
+        } else {
+            break;
+        }
+        argIdx++;
+    }
+    if (argIdx + 3 > argc) {
+        std::cerr << "Usage: ngram_builder [--smooth-k K] [--virtual-vocab V] [--max-per-prev M] <lexicon_v2.dawg> <output.bin> <bigrams_1.tsv> [bigrams_2.tsv ...]\n";
         return 1;
     }
 
     LexiconLookup lex;
-    if (!lex.load(argv[1])) {
+    if (!lex.load(argv[argIdx])) {
         return 1;
     }
 
-    std::string outputPath = argv[2];
+    std::string outputPath = argv[argIdx + 1];
 
     // prev_wid -> (next_wid -> weight)
     std::map<uint32_t, std::unordered_map<uint32_t, double>> bigrams;
@@ -123,7 +173,7 @@ int main(int argc, char** argv) {
     size_t skippedInvalid = 0;
     size_t loadedPairs = 0;
 
-    for (int i = 3; i < argc; ++i) {
+    for (int i = argIdx + 2; i < argc; ++i) {
         std::ifstream in(argv[i]);
         if (!in.is_open()) {
             std::cerr << "Warning: Could not open " << argv[i] << "\n";
@@ -193,8 +243,8 @@ int main(int argc, char** argv) {
 
         // Add-k smoothed conditional probability P(next | prev) mapped cleanly to [0.05, 1.50] log10 units.
         // Preserves strict monotonic ordering per prevWord while preventing aggressive over-steering.
-        constexpr double SMOOTH_K = 200.0;
-        constexpr double VIRTUAL_VOCAB = 18.0;
+        const double SMOOTH_K = smoothK;
+        const double VIRTUAL_VOCAB = virtualVocab;
         constexpr double LOG10_P_FLOOR = -2.40;
         constexpr double BOOST_SCALE = 0.625; // Maps P=1.0 cleanly to 1.50 without top saturation
         constexpr double MIN_BOOST = 0.05;
@@ -227,6 +277,10 @@ int main(int argc, char** argv) {
             if (a.weight != b.weight) return a.weight > b.weight;
             return a.nextId < b.nextId;
         });
+
+        if (maxPerPrev > 0 && list.size() > maxPerPrev) {
+            list.resize(maxPerPrev);
+        }
 
         uint32_t bucketIdx = static_cast<uint32_t>(buckets.size());
         PrevWordBucketV1 bucket{};

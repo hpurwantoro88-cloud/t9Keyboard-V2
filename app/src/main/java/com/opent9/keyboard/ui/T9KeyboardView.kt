@@ -42,8 +42,11 @@ open class T9KeyboardView @JvmOverloads constructor(
     private val stripBackgroundPaint = KeyboardPaintFactory.createFillPaint(Color.parseColor("#18181C"), antiAlias = false)
     private val pillPaint = KeyboardPaintFactory.createFillPaint(Color.parseColor("#2A2A32"))
     private val pillTextPaint = KeyboardPaintFactory.createTextPaint(28f, Paint.Align.CENTER, isBold = true, color = Color.parseColor("#00E5FF"))
-    private val candidateTextPaint = KeyboardPaintFactory.createTextPaint(34f, Paint.Align.LEFT, color = Color.parseColor("#FFFFFF"))
-    private val candidatePrefixPaint = KeyboardPaintFactory.createTextPaint(34f, Paint.Align.LEFT, isBold = true, color = Color.parseColor("#00E5FF"))
+    private val candidateTextPaint = KeyboardPaintFactory.createTextPaint(34f, Paint.Align.CENTER, color = Color.parseColor("#FFFFFF"))
+    private val candidatePrefixPaint = KeyboardPaintFactory.createTextPaint(34f, Paint.Align.CENTER, isBold = false, color = Color.parseColor("#00E5FF")).apply {
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    private val candidateUnderlinePaint = KeyboardPaintFactory.createStrokePaint(2f * resources.displayMetrics.density, Color.parseColor("#00E5FF"), roundCap = true)
     private val dividerPaint = KeyboardPaintFactory.createStrokePaint(2f, Color.parseColor("#2E2E38"))
     private val indicatorGlowPaint = KeyboardPaintFactory.createFillPaint(Color.parseColor("#00E5FF"))
     private val iconPaint = KeyboardPaintFactory.createStrokePaint(4f, Color.parseColor("#E0E0E6"), roundCap = true)
@@ -67,7 +70,8 @@ open class T9KeyboardView @JvmOverloads constructor(
         dividerPaint = dividerPaint,
         keyBackgroundPaint = keyBackgroundPaint,
         keyBorderPaint = keyBorderPaint,
-        subTextPaint = subTextPaint
+        subTextPaint = subTextPaint,
+        candidateUnderlinePaint = candidateUnderlinePaint
     )
     private val emojiPageRenderer = EmojiPageRenderer(
         pillPaint = pillPaint,
@@ -137,6 +141,8 @@ open class T9KeyboardView @JvmOverloads constructor(
     private val candidateItemLeft = FloatArray(16)
     private val candidateItemRight = FloatArray(16)
     private val candidateItemWidth = FloatArray(16)
+    private val candidateVisualOrder = IntArray(16)
+    private val candidateScrollBounds = CandidateMeasurementHelper.ScrollBounds()
 
     // Keyboard state
     var isT9Mode: Boolean = true
@@ -266,7 +272,8 @@ open class T9KeyboardView @JvmOverloads constructor(
             page1SmallTextPaint = page1SmallTextPaint,
             emojiGlyphPaint = emojiGlyphPaint,
             emoticonTextPaint = emoticonTextPaint,
-            emojiTabTextPaint = emojiTabTextPaint
+            emojiTabTextPaint = emojiTabTextPaint,
+            candidateUnderlinePaint = candidateUnderlinePaint
         )
 
         emojiPageRenderer.invalidateCaches()
@@ -344,6 +351,12 @@ open class T9KeyboardView @JvmOverloads constructor(
             }
         }
         recomputeCandidateLayout()
+        gestureTracker.resetScroll(
+            gestureTracker.stripScrollOffset.coerceIn(
+                candidateScrollBounds.minScroll,
+                candidateScrollBounds.maxScroll
+            )
+        )
         invalidate()
     }
 
@@ -396,6 +409,12 @@ open class T9KeyboardView @JvmOverloads constructor(
             else -> "⇧"
         }
         recomputeCandidateLayout()
+        gestureTracker.resetScroll(
+            gestureTracker.stripScrollOffset.coerceIn(
+                candidateScrollBounds.minScroll,
+                candidateScrollBounds.maxScroll
+            )
+        )
         invalidate()
     }
 
@@ -408,8 +427,8 @@ open class T9KeyboardView @JvmOverloads constructor(
         this.isIdlePrediction = isIdlePrediction
         candidates.clear()
         candidates.addAll(list)
-        gestureTracker.resetScroll()
         recomputeCandidateLayout()
+        gestureTracker.resetScroll(candidateScrollBounds.initialScroll)
         invalidate()
     }
 
@@ -434,17 +453,23 @@ open class T9KeyboardView @JvmOverloads constructor(
     }
 
     private fun recomputeCandidateLayout() {
-        gestureTracker.maxStripScroll = CandidateMeasurementHelper.recomputeCandidateLayout(
+        CandidateMeasurementHelper.recomputeCandidateLayout(
             candidates = candidates,
             candidateTextPaint = candidateTextPaint,
+            candidatePrefixPaint = candidatePrefixPaint,
             candidateViewportLeft = keyAtlas.candidateViewportBounds.left,
             candidateViewportWidth = keyAtlas.candidateViewportBounds.width(),
             density = resources.displayMetrics.density,
             candidateItemLeft = candidateItemLeft,
             candidateItemWidth = candidateItemWidth,
             candidateItemRight = candidateItemRight,
+            candidateVisualOrder = candidateVisualOrder,
+            isIdlePrediction = isIdlePrediction,
+            outBounds = candidateScrollBounds,
             formatWord = { formatCandidateWord(it) }
         )
+        gestureTracker.minStripScroll = candidateScrollBounds.minScroll
+        gestureTracker.maxStripScroll = candidateScrollBounds.maxScroll
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -530,6 +555,7 @@ open class T9KeyboardView @JvmOverloads constructor(
                 candidateItemRight = candidateItemRight,
                 density = resources.displayMetrics.density,
                 isIdlePrediction = isIdlePrediction,
+                candidateVisualOrder = candidateVisualOrder,
                 formatWord = { formatCandidateWord(it) }
             )
 

@@ -136,8 +136,10 @@ if [[ -d "app/src/main/assets/dictionaries" ]]; then
     ID_BYTES=$(stat -c%s "app/src/main/assets/dictionaries/id_lexicon.dawg" 2>/dev/null || echo 0)
     EN_BG_BYTES=$(stat -c%s "app/src/main/assets/dictionaries/en_bigrams.bin" 2>/dev/null || echo 0)
     ID_BG_BYTES=$(stat -c%s "app/src/main/assets/dictionaries/id_bigrams.bin" 2>/dev/null || echo 0)
-    TOTAL_MB=$(awk "BEGIN { printf \"%.2f\", ($EN_BYTES + $ID_BYTES + $EN_BG_BYTES + $ID_BG_BYTES) / (1024 * 1024) }")
-    ok "Total ukuran aset kamus + N-gram saat ini ${TOTAL_MB} MB (tanpa batas MB ketat; prioritas zero-copy mmap & latensi)."
+    EN_TG_BYTES=$(stat -c%s "app/src/main/assets/dictionaries/en_trigrams.bin" 2>/dev/null || echo 0)
+    ID_TG_BYTES=$(stat -c%s "app/src/main/assets/dictionaries/id_trigrams.bin" 2>/dev/null || echo 0)
+    TOTAL_MB=$(awk "BEGIN { printf \"%.2f\", ($EN_BYTES + $ID_BYTES + $EN_BG_BYTES + $ID_BG_BYTES + $EN_TG_BYTES + $ID_TG_BYTES) / (1024 * 1024) }")
+    ok "Total ukuran aset kamus + N-gram (bigram + trigram) saat ini ${TOTAL_MB} MB (tanpa batas MB ketat; prioritas zero-copy mmap & latensi)."
 fi
 
 if [[ "$FAILED" -ne 0 ]]; then

@@ -34,7 +34,8 @@ object KeyboardThemeApplier {
         page1SmallTextPaint: Paint,
         emojiGlyphPaint: Paint? = null,
         emoticonTextPaint: Paint? = null,
-        emojiTabTextPaint: Paint? = null
+        emojiTabTextPaint: Paint? = null,
+        candidateUnderlinePaint: Paint? = null
     ) {
         backgroundPaint.color = colors.background
         keyBackgroundPaint.color = colors.keyBackground
@@ -49,6 +50,7 @@ object KeyboardThemeApplier {
         pillTextPaint.color = colors.pillText
         candidateTextPaint.color = colors.candidateText
         candidatePrefixPaint.color = colors.candidatePrefixText
+        candidateUnderlinePaint?.color = colors.candidatePrefixText
         dividerPaint.color = colors.divider
         indicatorGlowPaint.color = colors.indicatorGlow
         iconPaint.color = colors.iconColor

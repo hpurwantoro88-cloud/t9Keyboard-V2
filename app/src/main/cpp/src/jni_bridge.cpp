@@ -40,9 +40,11 @@ static void syncEngineDataLocked() {
     g_dawgEngine.setSecondaryTrigramEngine(&g_secondaryTrigramEngine);
     if (g_lexiconManager.getActiveData()) {
         g_dawgEngine.setLexiconData(g_lexiconManager.getActiveData(), g_lexiconManager.getActiveSize());
+        g_dawgEngine.setPrimaryIsIndonesian(std::strcmp(g_lexiconManager.getActiveLanguage(), "ID") == 0);
     }
     if (g_lexiconManager.getInactiveData()) {
         g_dawgEngine.setSecondaryLexiconData(g_lexiconManager.getInactiveData(), g_lexiconManager.getInactiveSize());
+        g_dawgEngine.setSecondaryIsIndonesian(std::strcmp(g_lexiconManager.getActiveLanguage(), "ID") != 0);
     }
 }
 
@@ -406,6 +408,28 @@ Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeRecordBigram(
     g_dynamicStore.recordBigram(p, n, static_cast<uint64_t>(nowSec));
     env->ReleaseStringUTFChars(prevWord, p);
     env->ReleaseStringUTFChars(nextWord, n);
+}
+
+JNIEXPORT void JNICALL
+Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeRecordTrigram(
+    JNIEnv* env, jobject thiz, jstring prev2Word, jstring prev1Word, jstring nextWord, jlong nowSec) {
+    if (!prev2Word || !prev1Word || !nextWord) return;
+    const char* p2 = env->GetStringUTFChars(prev2Word, nullptr);
+    const char* p1 = env->GetStringUTFChars(prev1Word, nullptr);
+    const char* n = env->GetStringUTFChars(nextWord, nullptr);
+    g_dynamicStore.recordTrigram(p2, p1, n, static_cast<uint64_t>(nowSec));
+    env->ReleaseStringUTFChars(prev2Word, p2);
+    env->ReleaseStringUTFChars(prev1Word, p1);
+    env->ReleaseStringUTFChars(nextWord, n);
+}
+
+JNIEXPORT void JNICALL
+Java_com_opent9_keyboard_jni_NativeEngineBridge_nativeRecordExplicitPick(
+    JNIEnv* env, jobject thiz, jstring word, jlong nowSec) {
+    if (!word) return;
+    const char* w = env->GetStringUTFChars(word, nullptr);
+    g_dynamicStore.recordExplicitPick(w, static_cast<uint64_t>(nowSec));
+    env->ReleaseStringUTFChars(word, w);
 }
 
 JNIEXPORT jint JNICALL

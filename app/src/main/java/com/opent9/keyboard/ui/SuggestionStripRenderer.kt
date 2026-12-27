@@ -18,11 +18,14 @@ class SuggestionStripRenderer(
     private val keyBackgroundPaint: Paint,
     private val keyBorderPaint: Paint,
     private val subTextPaint: Paint,
+    private val candidateUnderlinePaint: Paint? = null,
     private val scratchRect: RectF = RectF()
 ) {
 
     /**
      * Draws the candidate suggestions strip and mode toggle pill (T9 / ABC).
+     * Logical #0 is centered inside the viewport (visual order: [#1, #0, #2, #3, ...])
+     * with bold + crisp underline indicator during active composing / word correction.
      */
     fun drawSuggestionStrip(
         canvas: Canvas,
@@ -34,6 +37,7 @@ class SuggestionStripRenderer(
         candidateItemRight: FloatArray,
         density: Float,
         isIdlePrediction: Boolean = false,
+        candidateVisualOrder: IntArray? = null,
         formatWord: (String) -> String
     ) {
         canvas.drawRect(keyAtlas.stripBounds, stripBackgroundPaint)
@@ -59,33 +63,61 @@ class SuggestionStripRenderer(
             dividerPaint
         )
 
-        // Candidate Viewport (88% width) with clip & scroll
+        // Candidate Viewport (88% width) with clip & bidirectional scroll
         canvas.save()
         canvas.clipRect(keyAtlas.candidateViewportBounds)
         canvas.translate(scrollOffset, 0f)
 
         val candCount = candidates.size.coerceAtMost(16)
+        val isCompactStrip = keyAtlas.stripHeight <= 34f * density
         val textY = keyAtlas.stripBounds.centerY() - ((candidateTextPaint.descent() + candidateTextPaint.ascent()) / 2f)
+        val primaryTextY = if (isCompactStrip) textY - (0.75f * density) else textY
 
-        for (i in 0 until candCount) {
+        for (slot in 0 until candCount) {
+            val i = candidateVisualOrder?.get(slot) ?: slot
             val left = candidateItemLeft[i]
             val right = candidateItemRight[i]
+            val cellCenterX = (left + right) / 2f
             val word = formatWord(candidates[i])
 
-            // Highlight 1st candidate only for active composing / word correction, not idle NWP
-            val paint = if (i == 0 && !isIdlePrediction) candidatePrefixPaint else candidateTextPaint
-            val textX = left + 12f * density
-            canvas.drawText(word, textX, textY, paint)
+            val isPrimaryActive = (i == 0 && !isIdlePrediction)
+            val paint = if (isPrimaryActive) candidatePrefixPaint else candidateTextPaint
+            val drawY = if (isPrimaryActive) primaryTextY else textY
+            val textX = if (paint.textAlign == Paint.Align.CENTER) cellCenterX else left + 12f * density
+            canvas.drawText(word, textX, drawY, paint)
 
-            // Vertical divider between items
-            canvas.drawLine(
-                right,
-                keyAtlas.stripBounds.top + (2.67f * density),
-                right,
-                keyAtlas.stripBounds.bottom - (2.67f * density),
-                dividerPaint
-            )
+            if (isPrimaryActive) {
+                val textW = paint.measureText(word)
+                val lineLeft = if (paint.textAlign == Paint.Align.CENTER) cellCenterX - (textW / 2f) else textX
+                val underlineY = computeUnderlineY(drawY, paint.descent(), keyAtlas.stripBounds.bottom, density)
+                val uPaint = candidateUnderlinePaint ?: dividerPaint
+                canvas.drawLine(lineLeft, underlineY, lineLeft + textW, underlineY, uPaint)
+            }
+
+            // Draw divider strictly between adjacent visual slots
+            if (slot < candCount - 1) {
+                canvas.drawLine(
+                    right,
+                    keyAtlas.stripBounds.top + (2.67f * density),
+                    right,
+                    keyAtlas.stripBounds.bottom - (2.67f * density),
+                    dividerPaint
+                )
+            }
         }
         canvas.restore()
+    }
+
+    companion object {
+        internal fun computeUnderlineY(
+            baselineY: Float,
+            descent: Float,
+            stripBottom: Float,
+            density: Float
+        ): Float {
+            val rawY = baselineY + (descent * 0.65f).coerceAtLeast(1.5f * density)
+            val safeBottom = stripBottom - (1.5f * density)
+            return rawY.coerceAtMost(safeBottom)
+        }
     }
 }

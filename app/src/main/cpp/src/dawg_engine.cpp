@@ -1,4 +1,5 @@
 #include "dawg_engine.hpp"
+#include "indonesian_morphology.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -22,6 +23,8 @@ constexpr float EDIT_PENALTY_PER_SWITCH = 0.55f;
 constexpr float SLANG_LEXICON_BOOST = 0.35f;
 constexpr float SESSION_RECENCY_MAX_BOOST = 0.35f;
 constexpr double SESSION_RECENCY_HALF_LIFE_SEC = 21600.0; // 6 hours fast session recency
+constexpr float EXPLICIT_PICK_RECENCY_MAX_BOOST = 0.65f;
+constexpr double EXPLICIT_PICK_HALF_LIFE_SEC = 1800.0; // 30 minutes explicit-pick boost
 constexpr float SECOND_EDIT_MIN_LOG10_POSTERIOR = -0.65f; // P(k|x,y) >= 0.22 required for 2nd near-border edit
 constexpr float EXTRA_MULTI_EDIT_PENALTY = 0.45f;
 constexpr size_t MAX_POOL_SIZE = MAX_BEAM_SIZE * 8;
@@ -93,6 +96,13 @@ inline float computeSessionRecencyBonus(uint64_t nowSec, uint64_t lastUsedSec, u
     if (nowSec <= lastUsedSec) return SESSION_RECENCY_MAX_BOOST;
     double elapsed = static_cast<double>(nowSec - lastUsedSec);
     return static_cast<float>(SESSION_RECENCY_MAX_BOOST * std::pow(0.5, elapsed / SESSION_RECENCY_HALF_LIFE_SEC));
+}
+
+inline float computeExplicitPickBonus(uint64_t nowSec, uint64_t lastPickSec, uint32_t halfLifeDays) {
+    if (halfLifeDays == 0 || lastPickSec == 0) return 0.0f;
+    if (nowSec <= lastPickSec) return EXPLICIT_PICK_RECENCY_MAX_BOOST;
+    double elapsed = static_cast<double>(nowSec - lastPickSec);
+    return static_cast<float>(EXPLICIT_PICK_RECENCY_MAX_BOOST * std::pow(0.5, elapsed / EXPLICIT_PICK_HALF_LIFE_SEC));
 }
 
 inline float normalizeSpatialScore(float spatialScoreSum, int strokeLen) {
@@ -209,10 +219,15 @@ uint8_t mergeCandidateLists(
     auto addWithScore = [&](const CandidateWord& src, float adjustedScore) {
         for (uint8_t i = 0; i < poolCount; ++i) {
             if (equalsCaseInsensitive(pool[i].word, src.word)) {
-                if (adjustedScore > pool[i].score) {
+                if (src.is_completion < pool[i].is_completion ||
+                    (src.is_completion == pool[i].is_completion && src.is_synthetic < pool[i].is_synthetic) ||
+                    (src.is_completion == pool[i].is_completion && src.is_synthetic == pool[i].is_synthetic &&
+                     adjustedScore > pool[i].score)) {
                     pool[i].score = adjustedScore;
                     pool[i].frequency = std::max(pool[i].frequency, src.frequency);
                     pool[i].length = src.length;
+                    pool[i].is_synthetic = src.is_synthetic;
+                    pool[i].is_completion = src.is_completion;
                     std::memcpy(pool[i].word, src.word, src.length + 1);
                 }
                 return;
@@ -234,6 +249,9 @@ uint8_t mergeCandidateLists(
 
     if (poolCount > 1) {
         std::sort(pool, pool + poolCount, [](const CandidateWord& a, const CandidateWord& b) {
+            // Order: exact lexicon/user (0,0) > synthetic morph (0,1) > typo guess (0,2) > longer completion (1,*)
+            if (a.is_completion != b.is_completion) return a.is_completion < b.is_completion;
+            if (a.is_synthetic != b.is_synthetic) return a.is_synthetic < b.is_synthetic;
             if (a.score != b.score) return a.score > b.score;
             return a.frequency > b.frequency;
         });
@@ -493,6 +511,8 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
         char word[MAX_WORD_CHARS];
         uint8_t word_len;
         uint8_t is_terminal;
+        uint8_t is_synthetic;
+        uint8_t is_user_word;
         uint8_t edit_count;
         uint8_t is_slang;
         float cand_score;
@@ -597,7 +617,12 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
 
             float ctxBoost = hasStaticCtx ? staticContextBoost(wid) : 0.0f;
             if (hasDynamicCtx) {
-                ctxBoost += dynamicStore->getBigramBoost(activeContextWord, wordStr, nowSec, config.decay_half_life_days);
+                float dynTri = (activeContextPrev2[0] != '\0')
+                    ? dynamicStore->getTrigramBoost(activeContextPrev2, activeContextWord, wordStr, nowSec, config.decay_half_life_days)
+                    : 0.0f;
+                ctxBoost += (dynTri > 0.0f)
+                    ? dynTri
+                    : dynamicStore->getBigramBoost(activeContextWord, wordStr, nowSec, config.decay_half_life_days);
             }
 
             float corpusLog = static_cast<float>(lw.log_freq) / LOG_FREQ_SCALE;
@@ -623,6 +648,8 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
                 std::memcpy(tt.word, wordStr, lw.length + 1);
                 tt.word_len = lw.length;
                 tt.is_terminal = 1;
+                tt.is_synthetic = 0;
+                tt.is_user_word = 0;
                 tt.edit_count = bp.edit_count;
                 tt.is_slang = isSlang ? 1 : 0;
                 tt.cand_score = score;
@@ -634,21 +661,21 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
     DynamicStore::DynamicMatch dynamicMatches[MAX_CANDIDATES];
     int dynCount = 0;
 
-    if (dynamicStore) {
-        int strokeDigits[MAX_STROKE_DEPTH];
-        for (int d = 0; d < currentDepth; ++d) {
-            strokeDigits[d] = history[d].digit;
-        }
-        strokeDigits[currentDepth] = digit;
+    int strokeDigits[MAX_STROKE_DEPTH];
+    for (int d = 0; d < currentDepth; ++d) {
+        strokeDigits[d] = history[d].digit;
+    }
+    strokeDigits[currentDepth] = digit;
 
+    float primarySpatialSum = (currentDepth > 0 && history[currentDepth - 1].beam_count > 0)
+        ? (history[currentDepth - 1].beam[0].spatial_score_sum + hyps[0].log_likelihood)
+        : hyps[0].log_likelihood;
+    float normPrimarySpatial = normalizeSpatialScore(primarySpatialSum, strokeLen);
+
+    if (dynamicStore) {
         dynCount = dynamicStore->findMatchingWords(
             strokeDigits, strokeLen, nowSec, config.decay_half_life_days, dynamicMatches, MAX_CANDIDATES
         );
-
-        float primarySpatialSum = (currentDepth > 0 && history[currentDepth - 1].beam_count > 0)
-            ? (history[currentDepth - 1].beam[0].spatial_score_sum + hyps[0].log_likelihood)
-            : hyps[0].log_likelihood;
-        float normPrimarySpatial = normalizeSpatialScore(primarySpatialSum, strokeLen);
 
         for (int d = 0; d < dynCount; ++d) {
             const auto& dm = dynamicMatches[d];
@@ -656,6 +683,9 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
 
             if (dm.is_terminal) {
                 float recencyBonus = computeSessionRecencyBonus(nowSec, dm.last_used_timestamp, config.decay_half_life_days);
+                float explicitBonus = computeExplicitPickBonus(
+                    nowSec, dynamicStore->getExplicitPickTimestamp(dm.word), config.decay_half_life_days
+                );
                 bool foundInTerminal = false;
                 for (size_t t = 0; t < terminalCount; ++t) {
                     if (equalsCanonical(terminalPool[t].word, dm.word)) {
@@ -664,21 +694,30 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
                         terminalPool[t].cand_score += WEIGHT_USER * slangScale
                             * std::log10(1.0f + static_cast<float>(dm.hit_count)) * dm.decay_factor;
                         if (terminalPool[t].edit_count == 0) {
-                            terminalPool[t].cand_score += recencyBonus;
+                            terminalPool[t].cand_score += recencyBonus + explicitBonus;
                         }
+                        terminalPool[t].is_user_word = 1;
                         terminalPool[t].frequency = std::max(terminalPool[t].frequency, dm.effective_freq);
                         break;
                     }
                 }
                 if (!foundInTerminal && terminalCount < MAX_TERMINAL_POOL) {
-                    float ctxBoost = hasDynamicCtx
-                        ? dynamicStore->getBigramBoost(activeContextWord, dm.word, nowSec, config.decay_half_life_days)
-                        : 0.0f;
+                    float ctxBoost = 0.0f;
+                    if (hasDynamicCtx) {
+                        float dynTri = (activeContextPrev2[0] != '\0')
+                            ? dynamicStore->getTrigramBoost(activeContextPrev2, activeContextWord, dm.word, nowSec, config.decay_half_life_days)
+                            : 0.0f;
+                        ctxBoost = (dynTri > 0.0f)
+                            ? dynTri
+                            : dynamicStore->getBigramBoost(activeContextWord, dm.word, nowSec, config.decay_half_life_days);
+                    }
 
                     TempTerminal& tt = terminalPool[terminalCount++];
                     std::memcpy(tt.word, dm.word, dm.length + 1);
                     tt.word_len = dm.length;
                     tt.is_terminal = 1;
+                    tt.is_synthetic = 0;
+                    tt.is_user_word = 1;
                     tt.edit_count = 0;
                     tt.is_slang = 0;
                     tt.frequency = dm.effective_freq;
@@ -688,15 +727,21 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
                         corpusLog, dm.hit_count, dm.decay_factor,
                         config.slang_boost_enabled != 0, false,
                         ctxBoost, normPrimarySpatial, 0
-                    ) + recencyBonus;
+                    ) + recencyBonus + explicitBonus;
                 }
             } else {
                 // Non-terminal DynamicStore prefix match -> route to completionPool with Exact-Length Guard
                 int lenDelta = static_cast<int>(dm.length) > strokeLen ? (static_cast<int>(dm.length) - strokeLen) : 1;
                 if (lenDelta <= maxExtraDelta) {
-                    float ctxBoost = hasDynamicCtx
-                        ? dynamicStore->getBigramBoost(activeContextWord, dm.word, nowSec, config.decay_half_life_days)
-                        : 0.0f;
+                    float ctxBoost = 0.0f;
+                    if (hasDynamicCtx) {
+                        float dynTri = (activeContextPrev2[0] != '\0')
+                            ? dynamicStore->getTrigramBoost(activeContextPrev2, activeContextWord, dm.word, nowSec, config.decay_half_life_days)
+                            : 0.0f;
+                        ctxBoost = (dynTri > 0.0f)
+                            ? dynTri
+                            : dynamicStore->getBigramBoost(activeContextWord, dm.word, nowSec, config.decay_half_life_days);
+                    }
                     float corpusLog = std::log10(1.0f + static_cast<float>(dm.base_freq));
                     float compScore = computeScoreFromLogFreq(
                         corpusLog, dm.hit_count, dm.decay_factor,
@@ -709,8 +754,42 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
         }
     }
 
+    // Indonesian rule-based morphological synthesis backed directly by OPENT9D2 roots
+    if (isIndonesian && strokeLen >= 4 && header && nodes && edges && words) {
+        MorphCandidate morphCands[6];
+        int morphCount = generateIndonesianMorphCandidates(
+            strokeDigits, strokeLen, config.slang_boost_enabled != 0,
+            nodes, totalNodes, edges, totalEdges, words, totalWords,
+            bucketWords, totalBucketWords, stringPool, totalStringBytes,
+            header->root_node_index, dynamicStore, morphCands, 6
+        );
+        for (int m = 0; m < morphCount && terminalCount < MAX_TERMINAL_POOL; ++m) {
+            const MorphCandidate& mc = morphCands[m];
+            bool dup = false;
+            for (size_t t = 0; t < terminalCount; ++t) {
+                if (equalsCanonical(terminalPool[t].word, mc.word)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) continue;
+            TempTerminal& tt = terminalPool[terminalCount++];
+            std::memcpy(tt.word, mc.word, mc.length + 1);
+            tt.word_len = mc.length;
+            tt.is_terminal = 1;
+            tt.is_synthetic = 1;
+            tt.is_user_word = 0;
+            tt.edit_count = 0;
+            tt.is_slang = mc.is_slang;
+            tt.frequency = mc.frequency;
+            tt.cand_score = mc.score + (activeWeightSpatial() * normPrimarySpatial);
+        }
+    }
+
     std::sort(terminalPool, terminalPool + terminalCount, [](const TempTerminal& a, const TempTerminal& b) {
         if (a.is_terminal != b.is_terminal) return a.is_terminal > b.is_terminal;
+        // Exact lexicon/user-dictionary words strictly outrank rule-synthesized morphological forms
+        if (a.is_synthetic != b.is_synthetic) return a.is_synthetic < b.is_synthetic;
 #ifdef OPENT9_EVAL_TUNING
         float exactOffset = g_evalExactRankOffset;
 #else
@@ -731,6 +810,8 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
         cw.length = terminalPool[i].word_len;
         cw.score = terminalPool[i].cand_score;
         cw.frequency = terminalPool[i].frequency;
+        cw.is_synthetic = terminalPool[i].is_synthetic;
+        cw.is_completion = 0;
         std::memcpy(cw.word, terminalPool[i].word, terminalPool[i].word_len + 1);
     }
 
@@ -815,38 +896,99 @@ bool T9SingleEngine::pushStroke(int digit, float touchX, float touchY, const Spa
             cw.length = completionPool[i].word_len;
             cw.score = completionPool[i].cand_score;
             cw.frequency = completionPool[i].frequency;
+            cw.is_synthetic = 0;
+            cw.is_completion = 1;
             std::memcpy(cw.word, completionPool[i].word, completionPool[i].word_len + 1);
         }
     }
 
-    if (terminalCount == 0 && strokeLen >= 6 && candCount > 0 && candCount < MAX_CANDIDATES) {
-        int fullDigits[MAX_STROKE_DEPTH];
-        for (int i = 0; i < currentDepth; ++i) fullDigits[i] = history[i].digit;
-        fullDigits[currentDepth] = digit;
-        uint8_t prevCount = candCount;
-
-        if (fullDigits[strokeLen - 2] != fullDigits[strokeLen - 1]) {
-            int swapped[MAX_STROKE_DEPTH];
-            std::memcpy(swapped, fullDigits, static_cast<size_t>(strokeLen) * sizeof(int));
-            std::swap(swapped[strokeLen - 2], swapped[strokeLen - 1]);
-            probeExactDigitSequence(swapped, strokeLen, 2.8f, nextState.candidates, candCount, MAX_CANDIDATES);
-        }
-        for (int i = 1; i < strokeLen && candCount < MAX_CANDIDATES; ++i) {
-            if (fullDigits[i] != fullDigits[i - 1]) continue;
-            int collapsed[MAX_STROKE_DEPTH];
-            int cLen = 0;
-            for (int j = 0; j < strokeLen; ++j) {
-                if (j == i) continue;
-                collapsed[cLen++] = fullDigits[j];
-            }
-            probeExactDigitSequence(collapsed, cLen, 2.6f, nextState.candidates, candCount, MAX_CANDIDATES);
-        }
-        if (candCount > prevCount) {
-            std::sort(nextState.candidates, nextState.candidates + candCount,
+    // Structural single-edit typo recovery when NO exact dictionary/morph terminal exists,
+    // or as strictly subordinate (#2+) alternatives when the only match is ultra-rare or rule-synthesized
+    // (never runs on DynamicStore user words so newly learned names/acronyms stay clean).
+    const bool hasOnlyRareExact = (terminalCount > 0 &&
+                                   terminalPool[0].is_user_word == 0 &&
+                                   (terminalPool[0].is_synthetic != 0 || terminalPool[0].cand_score < 2.8f) &&
+                                   strokeLen >= 5 && strokeLen <= 14);
+    if ((terminalCount == 0 && strokeLen >= 3 && strokeLen <= 16) || hasOnlyRareExact) {
+        constexpr uint8_t MAX_TYPO_POOL = 64;
+        CandidateWord typoCands[MAX_TYPO_POOL]{};
+        uint8_t typoCount = 0;
+        // Slightly stronger offset on short prefixes (len <= 4) so legitimate unfinished words aren't hijacked
+        float lenOffset = (strokeLen <= 4) ? 0.55f : 0.0f;
+        probeStructuralTypos(strokeDigits, strokeLen, lenOffset, typoCands, typoCount, MAX_TYPO_POOL);
+        if (typoCount > 0) {
+            std::sort(typoCands, typoCands + typoCount,
                       [](const CandidateWord& a, const CandidateWord& b) {
                 if (a.score != b.score) return a.score > b.score;
                 return a.frequency > b.frequency;
             });
+            if (hasOnlyRareExact) {
+                // Keep exact terminals first, insert top 3 high-confidence typo alternatives right behind them,
+                // and preserve remaining completions after (never displacing exact #1 or letting completions crowd out typos).
+                float capScore = nextState.candidates[0].score - 0.05f;
+                CandidateWord rebuilt[MAX_CANDIDATES]{};
+                uint8_t rCount = 0;
+                // 1. Copy exact/non-completion terminals first
+                for (uint8_t i = 0; i < candCount && rCount < MAX_CANDIDATES; ++i) {
+                    if (nextState.candidates[i].is_completion == 0) {
+                        rebuilt[rCount++] = nextState.candidates[i];
+                    }
+                }
+                // 2. Insert up to 3 high-confidence typo recovery alternatives
+                uint8_t addedTypos = 0;
+                for (uint8_t i = 0; i < typoCount && addedTypos < 3 && rCount < MAX_CANDIDATES; ++i) {
+                    if (containsWord(rebuilt, rCount, typoCands[i].word)) continue;
+                    if (typoCands[i].frequency < 1000) continue;
+                    CandidateWord& cw = rebuilt[rCount++];
+                    cw = typoCands[i];
+                    cw.is_synthetic = 2; // Typo guess: ranks below exact (0) and morph (1), above completions (comp=1)
+                    cw.is_completion = 0;
+                    if (cw.score > capScore) cw.score = capScore;
+                    addedTypos++;
+                }
+                // 3. Backfill remaining slots with prefix completions
+                for (uint8_t i = 0; i < candCount && rCount < MAX_CANDIDATES; ++i) {
+                    if (nextState.candidates[i].is_completion != 0 &&
+                        !containsWord(rebuilt, rCount, nextState.candidates[i].word)) {
+                        rebuilt[rCount++] = nextState.candidates[i];
+                    }
+                }
+                candCount = rCount;
+                for (uint8_t i = 0; i < candCount; ++i) {
+                    nextState.candidates[i] = rebuilt[i];
+                }
+            } else {
+                // Merge typo candidates against existing completion candidates by score
+                CandidateWord merged[MAX_CANDIDATES + MAX_TYPO_POOL]{};
+                uint8_t mCount = 0;
+                for (uint8_t i = 0; i < candCount && mCount < (MAX_CANDIDATES + MAX_TYPO_POOL); ++i) {
+                    merged[mCount++] = nextState.candidates[i];
+                }
+                for (uint8_t i = 0; i < typoCount && mCount < (MAX_CANDIDATES + MAX_TYPO_POOL); ++i) {
+                    bool dup = false;
+                    for (uint8_t j = 0; j < mCount; ++j) {
+                        if (std::strcmp(merged[j].word, typoCands[i].word) == 0) {
+                            if (typoCands[i].score > merged[j].score) merged[j].score = typoCands[i].score;
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        CandidateWord tc = typoCands[i];
+                        tc.is_synthetic = 2;
+                        tc.is_completion = 0;
+                        merged[mCount++] = tc;
+                    }
+                }
+                std::sort(merged, merged + mCount, [](const CandidateWord& a, const CandidateWord& b) {
+                    if (a.score != b.score) return a.score > b.score;
+                    return a.frequency > b.frequency;
+                });
+                candCount = std::min<uint8_t>(mCount, MAX_CANDIDATES);
+                for (uint8_t i = 0; i < candCount; ++i) {
+                    nextState.candidates[i] = merged[i];
+                }
+            }
         }
     }
 
@@ -985,6 +1127,8 @@ int T9SingleEngine::getNextWordCandidates(const char* prev2Word, const char* pre
                 // Tiny rank-preserving epsilon ensures exact raw-weight ties from trigram_builder are respected
                 cw.score = topBoosts[i] + 0.25f + (0.0005f * static_cast<float>(limit - i)) + (0.0001f * corpusLog) + slangBoost;
                 cw.frequency = approxRawFreq(lw.log_freq);
+                cw.is_synthetic = 0;
+                cw.is_completion = 0;
                 std::memcpy(cw.word, wordStr, lw.length + 1);
                 hasTrigramHits = true;
             }
@@ -1018,6 +1162,8 @@ int T9SingleEngine::getNextWordCandidates(const char* prev2Word, const char* pre
                 cw.length = lw.length;
                 cw.score = (topBoosts[i] * bigramScale) + (0.0005f * static_cast<float>(limit - i)) + (0.0001f * corpusLog) + slangBoost;
                 cw.frequency = approxRawFreq(lw.log_freq);
+                cw.is_synthetic = 0;
+                cw.is_completion = 0;
                 std::memcpy(cw.word, wordStr, lw.length + 1);
             }
         }
@@ -1026,46 +1172,59 @@ int T9SingleEngine::getNextWordCandidates(const char* prev2Word, const char* pre
     const char* prevWord = prev1Word;
 
     if (dynamicStore) {
-        DynamicStore::DynamicBigramMatch dynNext[MAX_CANDIDATES];
         uint64_t nowSec = static_cast<uint64_t>(std::time(nullptr));
+        auto mergeDynamicList = [&](const DynamicStore::DynamicBigramMatch* list, int count, float unmergedBonus) {
+            for (int i = 0; i < count; ++i) {
+                const auto& dm = list[i];
+                if (dynamicStore->isDeleted(dm.word)) continue;
+
+                bool merged = false;
+                for (uint8_t c = 0; c < candCount; ++c) {
+                    if (equalsCanonical(outCands[c].word, dm.word)) {
+                        outCands[c].score += dm.score;
+                        merged = true;
+                        break;
+                    }
+                }
+                if (!merged) {
+                    float candScore = dm.score + unmergedBonus;
+                    if (candCount < limit) {
+                        CandidateWord& cw = outCands[candCount++];
+                        cw.length = dm.length;
+                        cw.score = candScore;
+                        cw.frequency = dm.hit_count;
+                        cw.is_synthetic = 0;
+                        cw.is_completion = 0;
+                        std::memcpy(cw.word, dm.word, dm.length + 1);
+                    } else {
+                        uint8_t minIdx = 0;
+                        for (uint8_t c = 1; c < candCount; ++c) {
+                            if (outCands[c].score < outCands[minIdx].score) minIdx = c;
+                        }
+                        if (candScore > outCands[minIdx].score) {
+                            outCands[minIdx].length = dm.length;
+                            outCands[minIdx].score = candScore;
+                            outCands[minIdx].frequency = dm.hit_count;
+                            std::memcpy(outCands[minIdx].word, dm.word, dm.length + 1);
+                        }
+                    }
+                }
+            }
+        };
+
+        if (prev2Word && prev2Word[0] != '\0') {
+            DynamicStore::DynamicBigramMatch dynTri[MAX_CANDIDATES];
+            int dynTriCount = dynamicStore->findNextWordsByTrigram(
+                prev2Word, prevWord, nowSec, config.decay_half_life_days, dynTri, limit
+            );
+            mergeDynamicList(dynTri, dynTriCount, 0.55f);
+        }
+
+        DynamicStore::DynamicBigramMatch dynNext[MAX_CANDIDATES];
         int dynCount = dynamicStore->findNextWords(
             prevWord, nowSec, config.decay_half_life_days, dynNext, limit
         );
-
-        for (int i = 0; i < dynCount; ++i) {
-            const auto& dm = dynNext[i];
-            if (dynamicStore->isDeleted(dm.word)) continue;
-
-            bool merged = false;
-            for (uint8_t c = 0; c < candCount; ++c) {
-                if (equalsCanonical(outCands[c].word, dm.word)) {
-                    outCands[c].score += dm.score;
-                    merged = true;
-                    break;
-                }
-            }
-            if (!merged) {
-                if (candCount < limit) {
-                    CandidateWord& cw = outCands[candCount++];
-                    cw.length = dm.length;
-                    cw.score = dm.score + 0.4f;
-                    cw.frequency = dm.hit_count;
-                    std::memcpy(cw.word, dm.word, dm.length + 1);
-                } else {
-                    uint8_t minIdx = 0;
-                    for (uint8_t c = 1; c < candCount; ++c) {
-                        if (outCands[c].score < outCands[minIdx].score) minIdx = c;
-                    }
-                    float candScore = dm.score + 0.4f;
-                    if (candScore > outCands[minIdx].score) {
-                        outCands[minIdx].length = dm.length;
-                        outCands[minIdx].score = candScore;
-                        outCands[minIdx].frequency = dm.hit_count;
-                        std::memcpy(outCands[minIdx].word, dm.word, dm.length + 1);
-                    }
-                }
-            }
-        }
+        mergeDynamicList(dynNext, dynCount, 0.40f);
     }
 
     if (candCount > 1) {
@@ -1163,7 +1322,12 @@ void T9SingleEngine::collectBestCompletions(
 
             float ctxBoost = hasStaticCtx ? staticContextBoost(wid) : 0.0f;
             if (hasDynamicCtx) {
-                ctxBoost += dynamicStore->getBigramBoost(activeContextWord, wordStr, nowSec, config.decay_half_life_days);
+                float dynTri = (activeContextPrev2[0] != '\0')
+                    ? dynamicStore->getTrigramBoost(activeContextPrev2, activeContextWord, wordStr, nowSec, config.decay_half_life_days)
+                    : 0.0f;
+                ctxBoost += (dynTri > 0.0f)
+                    ? dynTri
+                    : dynamicStore->getBigramBoost(activeContextWord, wordStr, nowSec, config.decay_half_life_days);
             }
             bool isSlang = (lw.flags & LEX_FLAG_SLANG) != 0;
             float slangBoost = (isSlang && config.slang_boost_enabled) ? SLANG_LEXICON_BOOST : 0.0f;
@@ -1174,6 +1338,8 @@ void T9SingleEngine::collectBestCompletions(
             cw.score = baseScoreOffset + corpusLog + slangBoost + (WEIGHT_CTX * ctxBoost)
                      - computeCompletionLengthPenalty(cur.extra_depth, strokeLen);
             cw.frequency = approxRawFreq(lw.log_freq);
+            cw.is_synthetic = 0;
+            cw.is_completion = 1;
             std::memcpy(cw.word, wordStr, lw.length + 1);
         }
 
@@ -1181,17 +1347,17 @@ void T9SingleEngine::collectBestCompletions(
     }
 }
 
-static const int ADJACENT_T9_KEYS[10][6] = {
-    {-1},                      // 0
-    {-1},                      // 1
-    {1, 3, 4, 5, -1},          // 2
-    {2, 5, 6, -1},             // 3
-    {1, 2, 5, 7, -1},          // 4
-    {2, 4, 6, 8, -1},          // 5
-    {3, 5, 9, 8, -1},          // 6
-    {4, 5, 8, -1},             // 7
-    {5, 7, 9, 0, -1},          // 8
-    {6, 8, 5, -1}              // 9
+static const int ADJACENT_T9_KEYS[10][9] = {
+    {-1},                               // 0
+    {-1},                               // 1
+    {1, 3, 4, 5, 6, -1},                // 2
+    {2, 5, 6, -1},                      // 3
+    {1, 2, 5, 7, 8, -1},                // 4
+    {1, 2, 3, 4, 6, 7, 8, 9, -1},       // 5 (symmetric 8-dir)
+    {2, 3, 5, 8, 9, -1},                // 6
+    {4, 5, 8, 0, -1},                   // 7
+    {4, 5, 6, 7, 9, 0, -1},             // 8 (symmetric 8-dir)
+    {5, 6, 8, 0, -1}                    // 9
 };
 
 void T9SingleEngine::probeExactDigitSequence(
@@ -1232,7 +1398,154 @@ void T9SingleEngine::probeExactDigitSequence(
         cw.length = lw.length;
         cw.frequency = approxRawFreq(lw.log_freq);
         cw.score = (static_cast<float>(lw.log_freq) / LOG_FREQ_SCALE) - basePenalty;
+        cw.is_synthetic = 0;
+        cw.is_completion = 0;
         std::memcpy(cw.word, wordStr, lw.length + 1);
+    }
+}
+
+void T9SingleEngine::probeOmissionMatches(
+    const int* seq, int seqLen, float basePenalty,
+    CandidateWord* outCands, uint8_t& candCount, uint8_t maxCands
+) const {
+    if (!header || !nodes || !edges || !words || !seq || seqLen < 4 || seqLen > 14 || candCount >= maxCands) return;
+
+    auto walkTail = [&](uint32_t startNode, int tailIdx) {
+        uint32_t cur = startNode;
+        for (int k = tailIdx; k < seqLen; ++k) {
+            if (cur >= totalNodes) return;
+            uint32_t eIdx = nodes[cur].first_child_edge;
+            bool found = false;
+            while (eIdx > 0 && eIdx < totalEdges) {
+                const DigitEdgeV2& e = edges[eIdx];
+                if (e.digit == seq[k]) {
+                    cur = e.target_node;
+                    found = true;
+                    break;
+                }
+                if (!e.has_next_sibling) break;
+                eIdx++;
+            }
+            if (!found) return;
+        }
+        if (cur >= totalNodes) return;
+        const DigitNodeV2& tn = nodes[cur];
+        uint16_t take = static_cast<uint16_t>(std::min<uint32_t>(tn.terminal_count, 3));
+        for (uint16_t t = 0; t < take && candCount < maxCands; ++t) {
+            uint32_t bIdx = tn.terminal_offset + t;
+            if (bIdx >= totalBucketWords) break;
+            uint32_t wid = bucketWords[bIdx];
+            if (wid >= totalWords) continue;
+            const LexiconWordV2& lw = words[wid];
+            if (lw.str_offset >= totalStringBytes || lw.length >= MAX_WORD_CHARS) continue;
+            const char* wordStr = stringPool + lw.str_offset;
+            if (dynamicStore && dynamicStore->isDeleted(wordStr)) continue;
+            if (containsWord(outCands, candCount, wordStr)) continue;
+            CandidateWord& cw = outCands[candCount++];
+            cw.length = lw.length;
+            cw.frequency = approxRawFreq(lw.log_freq);
+            cw.score = (static_cast<float>(lw.log_freq) / LOG_FREQ_SCALE) - basePenalty;
+            cw.is_synthetic = 0;
+            cw.is_completion = 0;
+            std::memcpy(cw.word, wordStr, lw.length + 1);
+        }
+    };
+
+    uint32_t prefixNode = header->root_node_index;
+    for (int gapPos = 0; gapPos <= seqLen && candCount < maxCands; ++gapPos) {
+        if (prefixNode >= totalNodes) break;
+        // Skip inserting gap at index 0 unless length >= 5 to avoid noisy short-word expansion
+        if (gapPos > 0 || seqLen >= 5) {
+            uint32_t eIdx = nodes[prefixNode].first_child_edge;
+            while (eIdx > 0 && eIdx < totalEdges && candCount < maxCands) {
+                const DigitEdgeV2& e = edges[eIdx];
+                if (e.target_node < totalNodes && e.digit >= 2 && e.digit <= 9) {
+                    walkTail(e.target_node, gapPos);
+                }
+                if (!e.has_next_sibling) break;
+                eIdx++;
+            }
+        }
+        if (gapPos == seqLen) break;
+        uint32_t nextIdx = nodes[prefixNode].first_child_edge;
+        bool advanced = false;
+        while (nextIdx > 0 && nextIdx < totalEdges) {
+            const DigitEdgeV2& e = edges[nextIdx];
+            if (e.digit == seq[gapPos]) {
+                prefixNode = e.target_node;
+                advanced = true;
+                break;
+            }
+            if (!e.has_next_sibling) break;
+            nextIdx++;
+        }
+        if (!advanced) break;
+    }
+}
+
+void T9SingleEngine::probeStructuralTypos(
+    const int* seq, int seqLen, float lengthScaleOffset,
+    CandidateWord* outCands, uint8_t& candCount, uint8_t maxCands
+) const {
+    if (!header || !nodes || !edges || !words || !seq || seqLen < 3 || seqLen > 16 || candCount >= maxCands) return;
+
+    // 1. Adjacent transposition across all positions (highest precision structural typo)
+    int buf[MAX_STROKE_DEPTH];
+    uint8_t stepCap = maxCands;
+    for (int i = seqLen - 2; i >= 0 && candCount < stepCap; --i) {
+        if (seq[i] == seq[i + 1]) continue;
+        std::memcpy(buf, seq, static_cast<size_t>(seqLen) * sizeof(int));
+        std::swap(buf[i], buf[i + 1]);
+        probeExactDigitSequence(buf, seqLen, 1.35f + lengthScaleOffset, outCands, candCount, stepCap);
+    }
+
+    // 2. Accidental duplicate tap collapse
+    for (int i = 1; i < seqLen && candCount < stepCap; ++i) {
+        if (seq[i] != seq[i - 1]) continue;
+        int cLen = 0;
+        for (int j = 0; j < seqLen; ++j) {
+            if (j == i) continue;
+            buf[cLen++] = seq[j];
+        }
+        if (cLen >= 3) {
+            probeExactDigitSequence(buf, cLen, 1.45f + lengthScaleOffset, outCands, candCount, stepCap);
+        }
+    }
+
+    // 3. 1-digit adjacent key substitution across ALL positions with per-position quota
+    //    so early digits with rare matches cannot starve genuine typos near the end of long words.
+    for (int i = 0; i < seqLen && candCount < maxCands; ++i) {
+        int origD = seq[i];
+        if (origD < 2 || origD > 9) continue;
+        const int* adjList = ADJACENT_T9_KEYS[origD];
+        std::memcpy(buf, seq, static_cast<size_t>(seqLen) * sizeof(int));
+        uint8_t posCap = std::min<uint8_t>(maxCands, static_cast<uint8_t>(candCount + 3));
+        for (int a = 0; adjList[a] != -1 && candCount < posCap; ++a) {
+            int adj = adjList[a];
+            if (adj < 2 || adj > 9) continue;
+            buf[i] = adj;
+            probeExactDigitSequence(buf, seqLen, 1.70f + lengthScaleOffset, outCands, candCount, posCap);
+        }
+    }
+
+    // 4. Non-duplicate extra digit removal (insertion typo) across ALL positions with per-position quota
+    if (seqLen >= 5) {
+        for (int i = 0; i < seqLen && candCount < maxCands; ++i) {
+            int cLen = 0;
+            for (int j = 0; j < seqLen; ++j) {
+                if (j == i) continue;
+                buf[cLen++] = seq[j];
+            }
+            if (cLen >= 4) {
+                uint8_t posCap = std::min<uint8_t>(maxCands, static_cast<uint8_t>(candCount + 2));
+                probeExactDigitSequence(buf, cLen, 1.90f + lengthScaleOffset, outCands, candCount, posCap);
+            }
+        }
+    }
+
+    // 5. Prefix-guided 1-digit omission (missing digit) when strokeLen >= 4
+    if (seqLen >= 4 && seqLen <= 14 && candCount < maxCands) {
+        probeOmissionMatches(seq, seqLen, 2.05f + lengthScaleOffset, outCands, candCount, maxCands);
     }
 }
 
@@ -1289,6 +1602,8 @@ void T9SingleEngine::findClosestWords(
                     cw.frequency = prevCw.frequency;
                     int overtypeLen = currentDepth - searchDepth;
                     cw.score = prevCw.score - (0.5f * overtypeLen);
+                    cw.is_synthetic = prevCw.is_synthetic;
+                    cw.is_completion = prevCw.is_completion;
                     std::memcpy(cw.word, prevCw.word, prevCw.length + 1);
                 }
             }
@@ -1326,6 +1641,8 @@ void T9SingleEngine::findClosestWords(
                             currentDepth + 1
                         );
                         cw.score = (activeWeightSpatial() * spatialAdj) + (static_cast<float>(lw.log_freq) / LOG_FREQ_SCALE) - basePenalty;
+                        cw.is_synthetic = 0;
+                        cw.is_completion = 0;
                         std::memcpy(cw.word, wordStr, lw.length + 1);
                     }
                     float spatialAdj = normalizeSpatialScore(
@@ -1533,8 +1850,8 @@ int DawgEngine::getNextWordCandidates(const char* prev2Word, const char* prev1Wo
         return primary.getNextWordCandidates(prev2Word, prev1Word, config, outCands, maxCands);
     }
 
-    CandidateWord priCands[MAX_CANDIDATES];
-    CandidateWord secCands[MAX_CANDIDATES];
+    CandidateWord priCands[MAX_CANDIDATES]{};
+    CandidateWord secCands[MAX_CANDIDATES]{};
     int priCount = primary.getNextWordCandidates(prev2Word, prev1Word, config, priCands, static_cast<int>(MAX_CANDIDATES));
     int secCount = secondary.getNextWordCandidates(prev2Word, prev1Word, config, secCands, static_cast<int>(MAX_CANDIDATES));
 

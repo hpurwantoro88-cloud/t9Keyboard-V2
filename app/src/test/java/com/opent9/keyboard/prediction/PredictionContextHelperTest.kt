@@ -125,4 +125,51 @@ class PredictionContextHelperTest {
         assertFalse(inputView.isIdlePrediction)
         assertNull(NativeEngineBridge.getNextWordCandidates("").firstOrNull())
     }
+
+    @Test
+    fun testPersonalTrigramBeatsBigramAndSentenceStartersAppearAtStart() {
+        NativeEngineBridge.recordBigram("saya", "suka", 1000L)
+        NativeEngineBridge.recordBigram("saya", "tidur", 1000L)
+        NativeEngineBridge.recordBigram("saya", "tidur", 1001L)
+        NativeEngineBridge.recordTrigram("hari", "saya", "bahagia", 1002L)
+        NativeEngineBridge.recordTrigram("hari", "saya", "bahagia", 1003L)
+
+        val triCands = NativeEngineBridge.getNextWordCandidates("hari", "saya")
+        assertTrue("Personal trigram prediction should surface", triCands.contains("bahagia"))
+        assertEquals("bahagia", triCands.first())
+
+        val idStarters = SentenceStarters.getStarters("ID")
+        val enStarters = SentenceStarters.getStarters("EN")
+        assertTrue(idStarters.contains("aku") && idStarters.contains("halo"))
+        assertTrue(enStarters.contains("I") && enStarters.contains("hello"))
+
+        NativeEngineBridge.removeWord("aku")
+        assertFalse("Deleted starter must be filtered", SentenceStarters.getStarters("ID").contains("aku"))
+    }
+
+    @Test
+    fun testNoSuggestionFieldsSuppressSentenceStarters() {
+        val service = Robolectric.buildService(OpenT9InputMethodService::class.java).create().get()
+        val inputView = service.onCreateInputView() as T9KeyboardView
+
+        val variations = listOf(
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_FILTER
+        )
+        val icField = OpenT9InputMethodService::class.java.superclass.getDeclaredField("mInputConnection").apply {
+            isAccessible = true
+        }
+        for (inputType in variations) {
+            val editText = EditText(context).apply {
+                this.inputType = inputType
+                setText("")
+            }
+            val info = EditorInfo().apply { this.inputType = inputType }
+            icField.set(service, editText.onCreateInputConnection(info))
+            service.onStartInputView(info, false)
+            assertFalse("Non-prose field $inputType must suppress sentence starters", inputView.isIdlePrediction)
+        }
+    }
 }

@@ -72,6 +72,10 @@ class TouchGestureTracker(
     val stripScrollOffset: Float
         get() = candidateStripTracker.stripScrollOffset
 
+    var minStripScroll: Float
+        get() = candidateStripTracker.minStripScroll
+        set(value) { candidateStripTracker.minStripScroll = value }
+
     var maxStripScroll: Float
         get() = candidateStripTracker.maxStripScroll
         set(value) { candidateStripTracker.maxStripScroll = value }
@@ -103,8 +107,8 @@ class TouchGestureTracker(
         emojiGestureTracker.resetEmojiScroll()
     }
 
-    fun resetScroll() {
-        candidateStripTracker.resetScroll()
+    fun resetScroll(initialOffset: Float = 0f) {
+        candidateStripTracker.resetScroll(initialOffset)
     }
 
     // Long press runnable (Reflection target for TouchGestureTrackerTest)

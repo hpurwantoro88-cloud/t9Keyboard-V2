@@ -104,22 +104,72 @@ struct LexiconLookup {
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::cerr << "Usage: trigram_builder <lexicon_v2.dawg> <output.bin> <trigrams_1.tsv> [trigrams_2.tsv ...]\n";
+        std::cerr << "Usage: trigram_builder [--smooth-k K] [--virtual-vocab V] [--max-per-ctx M] <lexicon_v2.dawg> <output.bin> <trigrams_1.tsv> [trigrams_2.tsv ...]\n";
+        return 1;
+    }
+
+    double smoothK = 120.0;
+    double virtualVocab = 10.0;
+    size_t maxPerCtx = 0;
+    int argIdx = 1;
+    while (argIdx < argc && argv[argIdx][0] == '-' && argv[argIdx][1] == '-') {
+        std::string flag = argv[argIdx];
+        if (flag == "--smooth-k" && argIdx + 1 < argc) {
+            try {
+                smoothK = std::stod(argv[++argIdx]);
+            } catch (...) {
+                std::cerr << "Invalid --smooth-k value: " << argv[argIdx] << "\n";
+                return 1;
+            }
+            if (!std::isfinite(smoothK) || smoothK <= 0.0) {
+                std::cerr << "--smooth-k must be a finite number > 0\n";
+                return 1;
+            }
+        } else if (flag == "--virtual-vocab" && argIdx + 1 < argc) {
+            try {
+                virtualVocab = std::stod(argv[++argIdx]);
+            } catch (...) {
+                std::cerr << "Invalid --virtual-vocab value: " << argv[argIdx] << "\n";
+                return 1;
+            }
+            if (!std::isfinite(virtualVocab) || virtualVocab <= 0.0) {
+                std::cerr << "--virtual-vocab must be a finite number > 0\n";
+                return 1;
+            }
+        } else if (flag == "--max-per-ctx" && argIdx + 1 < argc) {
+            std::string raw = argv[++argIdx];
+            if (raw.empty() || raw[0] == '-') {
+                std::cerr << "--max-per-ctx must be a non-negative integer\n";
+                return 1;
+            }
+            try {
+                maxPerCtx = static_cast<size_t>(std::stoul(raw));
+            } catch (...) {
+                std::cerr << "Invalid --max-per-ctx value: " << raw << "\n";
+                return 1;
+            }
+        } else {
+            break;
+        }
+        argIdx++;
+    }
+    if (argIdx + 3 > argc) {
+        std::cerr << "Usage: trigram_builder [--smooth-k K] [--virtual-vocab V] [--max-per-ctx M] <lexicon_v2.dawg> <output.bin> <trigrams_1.tsv> [trigrams_2.tsv ...]\n";
         return 1;
     }
 
     LexiconLookup lex;
-    if (!lex.load(argv[1])) {
+    if (!lex.load(argv[argIdx])) {
         return 1;
     }
 
-    std::string outputPath = argv[2];
+    std::string outputPath = argv[argIdx + 1];
     std::map<std::pair<uint32_t, uint32_t>, std::unordered_map<uint32_t, double>> trigrams;
     size_t skippedOov = 0;
     size_t skippedInvalid = 0;
     size_t loadedTriples = 0;
 
-    for (int i = 3; i < argc; ++i) {
+    for (int i = argIdx + 2; i < argc; ++i) {
         std::ifstream in(argv[i]);
         if (!in.is_open()) {
             std::cerr << "Warning: Could not open " << argv[i] << "\n";
@@ -180,8 +230,8 @@ int main(int argc, char** argv) {
     buckets.reserve(trigrams.size());
 
     constexpr size_t MAX_TOP_K = 16;
-    constexpr double SMOOTH_K = 120.0;
-    constexpr double VIRTUAL_VOCAB = 10.0;
+    const double SMOOTH_K = smoothK;
+    const double VIRTUAL_VOCAB = virtualVocab;
     constexpr double LOG10_P_FLOOR = -2.20;
     constexpr double BOOST_SCALE = 0.80;
     constexpr double MIN_BOOST = 0.10;
@@ -216,6 +266,10 @@ int main(int argc, char** argv) {
             if (a.weight != b.weight) return a.weight > b.weight;
             return a.nextId < b.nextId;
         });
+
+        if (maxPerCtx > 0 && list.size() > maxPerCtx) {
+            list.resize(maxPerCtx);
+        }
 
         uint32_t bucketIdx = static_cast<uint32_t>(buckets.size());
         TrigramBucketV1 bucket{};

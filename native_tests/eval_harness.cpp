@@ -254,6 +254,13 @@ struct SuiteResult {
     int noCtxT9Top1 = 0;
     int ctxImproved = 0;
     int ctxRegressed = 0;
+
+    // Mode D: Structural Typo Recovery (no spatial jitter / touch=(0,0) center-tap mistakes)
+    int dTransposeWords = 0, dTransposeTop1 = 0, dTransposeTop3 = 0;
+    int dOmissionWords = 0, dOmissionTop1 = 0, dOmissionTop3 = 0;
+    int dInsertionWords = 0, dInsertionTop1 = 0, dInsertionTop3 = 0;
+    int dSubWords = 0, dSubTop1 = 0, dSubTop3 = 0;
+    std::vector<double> dLatenciesUs;
 };
 
 SuiteResult evaluateSuite(
@@ -434,6 +441,77 @@ SuiteResult evaluateSuite(
     engine.resetLanguagePrior();
     engine.setContextWords(nullptr, nullptr);
 
+    // ---------------- Mode D: Structural Typo Recovery (center-tap, no border hint) ----------------
+    wordIdx = 0;
+    for (const auto& sent : sentences) {
+        for (const auto& w : sent) {
+            bool wasCleanTop1 = cleanCenterTop1[wordIdx++];
+            if (!wasCleanTop1) continue;
+            std::vector<int> digits = wordToDigits(w);
+            if (digits.size() < 4 || digits.size() > 14) continue;
+
+            auto evalSeq = [&](const std::vector<int>& seq, int& total, int& top1, int& top3) {
+                engine.reset();
+                auto t0 = std::chrono::high_resolution_clock::now();
+                for (int d : seq) {
+                    engine.pushStroke(d, grid.cx[d], grid.cy[d], scorer, config);
+                }
+                auto t1 = std::chrono::high_resolution_clock::now();
+                res.dLatenciesUs.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
+                int rank = findCandidateRank(engine, w);
+                total++;
+                if (rank == 1) top1++;
+                if (rank >= 1 && rank <= 3) top3++;
+            };
+
+            // D1: Middle adjacent transposition (avoid touching last 2 digits when len >= 5)
+            size_t tPos = (digits.size() >= 5) ? ((wordIdx % (digits.size() - 3)) + 1) : 1;
+            if (tPos + 1 < digits.size() && digits[tPos] != digits[tPos + 1]) {
+                std::vector<int> seq = digits;
+                std::swap(seq[tPos], seq[tPos + 1]);
+                evalSeq(seq, res.dTransposeWords, res.dTransposeTop1, res.dTransposeTop3);
+            }
+
+            // D2: Single missing digit (omission) on length >= 5
+            if (digits.size() >= 5) {
+                size_t dropPos = 1 + (wordIdx % (digits.size() - 2));
+                std::vector<int> seq;
+                seq.reserve(digits.size() - 1);
+                for (size_t i = 0; i < digits.size(); ++i) {
+                    if (i != dropPos) seq.push_back(digits[i]);
+                }
+                evalSeq(seq, res.dOmissionWords, res.dOmissionTop1, res.dOmissionTop3);
+            }
+
+            // D3: Single extra non-duplicate adjacent digit (insertion)
+            {
+                size_t insPos = 1 + (wordIdx % (digits.size() - 1));
+                int refD = digits[insPos];
+                auto nbrs = grid.cardinalNeighbors(refD);
+                int extraD = refD;
+                for (int nd : nbrs) {
+                    if (nd != refD && nd != digits[insPos - 1]) { extraD = nd; break; }
+                }
+                if (extraD != refD) {
+                    std::vector<int> seq = digits;
+                    seq.insert(seq.begin() + static_cast<std::ptrdiff_t>(insPos), extraD);
+                    evalSeq(seq, res.dInsertionWords, res.dInsertionTop1, res.dInsertionTop3);
+                }
+            }
+
+            // D4: Single center-tap adjacent key substitution (not at last digit)
+            {
+                size_t subPos = wordIdx % (digits.size() - 1);
+                auto nbrs = grid.cardinalNeighbors(digits[subPos]);
+                if (!nbrs.empty()) {
+                    std::vector<int> seq = digits;
+                    seq[subPos] = nbrs[(wordIdx * 3) % nbrs.size()];
+                    evalSeq(seq, res.dSubWords, res.dSubTop1, res.dSubTop3);
+                }
+            }
+        }
+    }
+
     return res;
 }
 
@@ -480,6 +558,24 @@ void printResult(std::ostream& os, const SuiteResult& r) {
        << "    T9 No-Ctx Top-1=" << noCtx1 << "% -> Ctx Top-1=" << ctx1 << "% | Ctx Top-3=" << ctx3 << "%"
        << " | MRR=" << std::setprecision(4) << ctxMrr << std::setprecision(2) << "\n"
        << "    Context Flips: improved=" << r.ctxImproved << " | regressed(over-steer)=" << r.ctxRegressed << "\n";
+
+    auto pct = [](int n, int d) { return d > 0 ? (100.0 * n / d) : 0.0; };
+    double dP99 = 0.0;
+    if (!r.dLatenciesUs.empty()) {
+        std::vector<double> dc = r.dLatenciesUs;
+        std::sort(dc.begin(), dc.end());
+        dP99 = dc[std::min(dc.size() - 1, static_cast<size_t>(dc.size() * 0.99))];
+    }
+    os << "  [Mode D: Structural Typo Recovery (center-tap)]\n"
+       << "    Middle Transposition (" << r.dTransposeWords << "): Top-1=" << pct(r.dTransposeTop1, r.dTransposeWords)
+       << "% | Top-3=" << pct(r.dTransposeTop3, r.dTransposeWords) << "%\n"
+       << "    Omission / Missing   (" << r.dOmissionWords << "): Top-1=" << pct(r.dOmissionTop1, r.dOmissionWords)
+       << "% | Top-3=" << pct(r.dOmissionTop3, r.dOmissionWords) << "%\n"
+       << "    Non-Dup Insertion    (" << r.dInsertionWords << "): Top-1=" << pct(r.dInsertionTop1, r.dInsertionWords)
+       << "% | Top-3=" << pct(r.dInsertionTop3, r.dInsertionWords) << "%\n"
+       << "    Center-Tap 1-Sub     (" << r.dSubWords << "): Top-1=" << pct(r.dSubTop1, r.dSubWords)
+       << "% | Top-3=" << pct(r.dSubTop3, r.dSubWords) << "%\n"
+       << "    Word Latency p99 (us): " << dP99 << "\n";
 }
 
 bool parseBaselineMetrics(const std::string& path,
@@ -638,10 +734,12 @@ int main(int argc, char** argv) {
 
                         cfg.bilingual_enabled = 0;
                         engine.setLexiconData(idLex.data(), idLex.size());
+                        engine.setPrimaryIsIndonesian(true);
                         engine.setNgramEngine(&idNg);
                         SuiteResult rId = evaluateSuite("ID", idSents, engine, scorer, grid, cfg);
 
                         engine.setLexiconData(enLex.data(), enLex.size());
+                        engine.setPrimaryIsIndonesian(false);
                         engine.setNgramEngine(&enNg);
                         SuiteResult rEn = evaluateSuite("EN", enSents, engine, scorer, grid, cfg);
 
@@ -668,12 +766,14 @@ int main(int argc, char** argv) {
     // 1. Indonesian
     cfg.bilingual_enabled = 0;
     engine.setLexiconData(idLex.data(), idLex.size());
+    engine.setPrimaryIsIndonesian(true);
     engine.setNgramEngine(&idNg);
     engine.setTrigramEngine(&idTrigram);
     SuiteResult idRes = evaluateSuite("Indonesian (ID)", idSents, engine, scorer, grid, cfg);
 
     // 2. English
     engine.setLexiconData(enLex.data(), enLex.size());
+    engine.setPrimaryIsIndonesian(false);
     engine.setNgramEngine(&enNg);
     engine.setTrigramEngine(&enTrigram);
     SuiteResult enRes = evaluateSuite("English (EN)", enSents, engine, scorer, grid, cfg);
@@ -681,7 +781,9 @@ int main(int argc, char** argv) {
     // 3. Bilingual (ID primary + EN secondary)
     cfg.bilingual_enabled = 1;
     engine.setLexiconData(idLex.data(), idLex.size());
+    engine.setPrimaryIsIndonesian(true);
     engine.setSecondaryLexiconData(enLex.data(), enLex.size());
+    engine.setSecondaryIsIndonesian(false);
     engine.setNgramEngine(&idNg);
     engine.setSecondaryNgramEngine(&enNg);
     engine.setTrigramEngine(&idTrigram);

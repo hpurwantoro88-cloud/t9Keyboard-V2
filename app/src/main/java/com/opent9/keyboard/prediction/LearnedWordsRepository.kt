@@ -43,6 +43,26 @@ class LearnedWordsRepository(context: Context) {
     }
 
     /**
+     * Records a personal word triple (prev2, prev1 -> next) for chained Next-Word Prediction.
+     */
+    fun recordTrigramUsage(prev2Word: String?, prev1Word: String?, nextWord: String, isIncognito: Boolean) {
+        if (isIncognito || prev2Word.isNullOrBlank() || prev1Word.isNullOrBlank() || nextWord.isBlank()) return
+        if (prev2Word.all { it.isDigit() } || prev1Word.all { it.isDigit() } || nextWord.all { it.isDigit() }) return
+        NativeEngineBridge.recordTrigram(prev2Word, prev1Word, nextWord, System.currentTimeMillis() / 1000L)
+        scheduleDebouncedFlush()
+    }
+
+    /**
+     * Marks an explicit candidate-strip pick (index > 0) for short-window in-memory soft recency.
+     */
+    fun recordExplicitPick(word: String, isIncognito: Boolean) {
+        if (isIncognito || word.isEmpty() || word.all { it.isDigit() }) return
+        val canonicalWord = EnglishOrthography.toCanonical(word).lowercase()
+        if (canonicalWord.isEmpty() || NativeEngineBridge.isWordDeleted(canonicalWord)) return
+        NativeEngineBridge.recordExplicitPick(canonicalWord, System.currentTimeMillis() / 1000L)
+    }
+
+    /**
      * Removes a word via the native blacklist/dictionary and schedules an async disk flush.
      */
     fun removeWord(word: String): String {

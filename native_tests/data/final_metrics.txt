@@ -4,47 +4,65 @@ OpenT9 Prediction Evaluation Report
 === Indonesian (ID) (Words: 1513, Context pairs: 1328) ===
   [Mode A: Clean Tap]
     Top-1: 93.52% (1415/1513) | Top-3: 99.47% | Found@16: 100.00% | MRR: 0.9646 | KSPC: 1.0117
-    Latency (us): p50=8.26 | p95=21.50 | p99=30.93
+    Latency (us): p50=8.16 | p95=34.37 | p99=49.72
   [Mode B1: Realistic Anisotropic Jitter]
-    Overall Top-1: 86.12% | Top-3: 93.85% | MRR: 0.8990
+    Overall Top-1: 86.58% | Top-3: 94.65% | MRR: 0.9053
     Clean-Digit False-Correction Rate: 0.29% (3/1019)
-    Natural 1-Slip Recovery (370 words): Top-1=74.05% | Top-3=85.95%
+    Natural 1-Slip Recovery (370 words): Top-1=76.49% | Top-3=90.00%
   [Mode B2: Targeted 12px Border Slip & Near-Border FCR]
     Border-Slip Recovery (1513 words): Top-1=84.34% | Top-3=97.49%
     Near-Border False-Correction Rate: 0.85% (12/1415)
   [Mode C: Contextual NWP & Disambiguation]
-    Idle NWP: Top-1=6.48% | Top-3=10.09% | MRR=0.0911
-    T9 No-Ctx Top-1=93.30% -> Ctx Top-1=94.05% | Ctx Top-3=99.55% | MRR=0.9674
-    Context Flips: improved=11 | regressed(over-steer)=1
+    Idle NWP: Top-1=11.14% | Top-3=19.13% | MRR=0.1668
+    T9 No-Ctx Top-1=93.30% -> Ctx Top-1=94.28% | Ctx Top-3=99.62% | MRR=0.9686
+    Context Flips: improved=14 | regressed(over-steer)=1
+  [Mode D: Structural Typo Recovery (center-tap)]
+    Middle Transposition (1164): Top-1=39.43% | Top-3=60.91%
+    Omission / Missing   (951): Top-1=12.20% | Top-3=29.65%
+    Non-Dup Insertion    (1222): Top-1=56.55% | Top-3=81.01%
+    Center-Tap 1-Sub     (1222): Top-1=32.32% | Top-3=44.84%
+    Word Latency p99 (us): 200.10
 
 === English (EN) (Words: 1679, Context pairs: 1494) ===
   [Mode A: Clean Tap]
     Top-1: 94.28% (1583/1679) | Top-3: 99.64% | Found@16: 99.82% | MRR: 0.9693 | KSPC: 1.0093
-    Latency (us): p50=9.76 | p95=31.65 | p99=40.75
+    Latency (us): p50=7.22 | p95=24.09 | p99=40.22
   [Mode B1: Realistic Anisotropic Jitter]
-    Overall Top-1: 89.28% | Top-3: 96.49% | MRR: 0.9286
+    Overall Top-1: 89.76% | Top-3: 97.14% | MRR: 0.9342
     Clean-Digit False-Correction Rate: 0.33% (4/1227)
-    Natural 1-Slip Recovery (338 words): Top-1=76.92% | Top-3=89.35%
+    Natural 1-Slip Recovery (338 words): Top-1=79.29% | Top-3=92.60%
   [Mode B2: Targeted 12px Border Slip & Near-Border FCR]
     Border-Slip Recovery (1628 words): Top-1=85.44% | Top-3=98.34%
     Near-Border False-Correction Rate: 0.78% (12/1532)
   [Mode C: Contextual NWP & Disambiguation]
-    Idle NWP: Top-1=8.30% | Top-3=11.98% | MRR=0.1088
-    T9 No-Ctx Top-1=93.84% -> Ctx Top-1=94.38% | Ctx Top-3=99.60% | MRR=0.9696
-    Context Flips: improved=10 | regressed(over-steer)=2
+    Idle NWP: Top-1=16.40% | Top-3=26.24% | MRR=0.2302
+    T9 No-Ctx Top-1=93.84% -> Ctx Top-1=95.72% | Ctx Top-3=99.60% | MRR=0.9764
+    Context Flips: improved=31 | regressed(over-steer)=3
+  [Mode D: Structural Typo Recovery (center-tap)]
+    Middle Transposition (861): Top-1=51.68% | Top-3=66.43%
+    Omission / Missing   (711): Top-1=25.04% | Top-3=45.29%
+    Non-Dup Insertion    (1036): Top-1=75.29% | Top-3=91.99%
+    Center-Tap 1-Sub     (1036): Top-1=41.70% | Top-3=52.80%
+    Word Latency p99 (us): 121.63
 
 === Bilingual (ID+EN) (Words: 423, Context pairs: 373) ===
   [Mode A: Clean Tap]
-    Top-1: 86.76% (367/423) | Top-3: 97.16% | Found@16: 100.00% | MRR: 0.9211 | KSPC: 1.0258
-    Latency (us): p50=43.09 | p95=109.85 | p99=135.34
+    Top-1: 92.91% (393/423) | Top-3: 99.76% | Found@16: 100.00% | MRR: 0.9626 | KSPC: 1.0138
+    Latency (us): p50=27.24 | p95=74.11 | p99=110.47
   [Mode B1: Realistic Anisotropic Jitter]
-    Overall Top-1: 80.61% | Top-3: 91.73% | MRR: 0.8635
-    Clean-Digit False-Correction Rate: 0.37% (1/271)
-    Natural 1-Slip Recovery (94 words): Top-1=68.09% | Top-3=81.91%
+    Overall Top-1: 87.23% | Top-3: 95.04% | MRR: 0.9111
+    Clean-Digit False-Correction Rate: 0.69% (2/291)
+    Natural 1-Slip Recovery (94 words): Top-1=79.79% | Top-3=89.36%
   [Mode B2: Targeted 12px Border Slip & Near-Border FCR]
-    Border-Slip Recovery (423 words): Top-1=69.74% | Top-3=90.78%
-    Near-Border False-Correction Rate: 0.82% (3/367)
+    Border-Slip Recovery (423 words): Top-1=80.14% | Top-3=97.16%
+    Near-Border False-Correction Rate: 0.76% (3/393)
   [Mode C: Contextual NWP & Disambiguation]
-    Idle NWP: Top-1=5.36% | Top-3=8.58% | MRR=0.0708
-    T9 No-Ctx Top-1=85.25% -> Ctx Top-1=86.86% | Ctx Top-3=97.32% | MRR=0.9221
-    Context Flips: improved=6 | regressed(over-steer)=0
+    Idle NWP: Top-1=5.36% | Top-3=10.19% | MRR=0.0857
+    T9 No-Ctx Top-1=92.49% -> Ctx Top-1=92.49% | Ctx Top-3=99.73% | MRR=0.9608
+    Context Flips: improved=1 | regressed(over-steer)=1
+  [Mode D: Structural Typo Recovery (center-tap)]
+    Middle Transposition (304): Top-1=35.20% | Top-3=51.32%
+    Omission / Missing   (238): Top-1=5.88% | Top-3=23.53%
+    Non-Dup Insertion    (329): Top-1=48.33% | Top-3=75.68%
+    Center-Tap 1-Sub     (329): Top-1=26.44% | Top-3=40.73%
+    Word Latency p99 (us): 389.78

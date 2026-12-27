@@ -68,6 +68,8 @@ object NativeEngineBridge {
     external fun nativeSetContextWords(prev2Word: String?, prev1Word: String?)
     external fun nativeNotifyCommittedWordLanguage(word: String?, isSentenceEnd: Boolean)
     external fun nativeRecordBigram(prevWord: String, nextWord: String, nowSec: Long)
+    external fun nativeRecordTrigram(prev2Word: String, prev1Word: String, nextWord: String, nowSec: Long)
+    external fun nativeRecordExplicitPick(word: String, nowSec: Long)
     external fun nativeGetNextWordCandidates(prevWord: String, buffer: ByteBuffer, maxBytes: Int): Int
     external fun nativeGetNextWordCandidates2(prev2Word: String?, prev1Word: String, buffer: ByteBuffer, maxBytes: Int): Int
     external fun nativeSyncBilingualMode(enabled: Boolean)
@@ -76,6 +78,7 @@ object NativeEngineBridge {
     private val fallbackUsageCounts = HashMap<String, Int>()
     private val fallbackCustomWords = LinkedHashMap<String, Int>()
     private val fallbackBigrams = HashMap<String, LinkedHashMap<String, Int>>()
+    private val fallbackTrigrams = HashMap<String, LinkedHashMap<String, Int>>()
     private val userDictBuffer: ByteBuffer = ByteBuffer.allocateDirect(64 * 1024)
 
     data class UserDictionaryEntry(val word: String, val baseFreq: Int)
@@ -337,6 +340,7 @@ object NativeEngineBridge {
         fallbackUsageCounts.clear()
         fallbackCustomWords.clear()
         fallbackBigrams.clear()
+        fallbackTrigrams.clear()
         if (!isNativeLoaded) return
         nativeResetUserDictionary()
     }
@@ -381,14 +385,41 @@ object NativeEngineBridge {
         nativeRecordBigram(prevWord, nextWord, nowSec)
     }
 
+    fun recordTrigram(prev2Word: String, prev1Word: String, nextWord: String, nowSec: Long) {
+        val p2 = prev2Word.lowercase().replace("'", "").replace("-", "")
+        val p1 = prev1Word.lowercase().replace("'", "").replace("-", "")
+        if (p2.isNotEmpty() && p1.isNotEmpty() && nextWord.isNotEmpty()) {
+            val map = fallbackTrigrams.getOrPut("$p2\u001f$p1") { LinkedHashMap() }
+            map[nextWord] = (map[nextWord] ?: 0) + 1
+        }
+        if (!isNativeLoaded) return
+        nativeRecordTrigram(prev2Word, prev1Word, nextWord, nowSec)
+    }
+
+    fun recordExplicitPick(word: String, nowSec: Long) {
+        if (word.isBlank() || !isNativeLoaded) return
+        nativeRecordExplicitPick(word, nowSec)
+    }
+
     fun getNextWordCandidates(prevWord: String): List<String> = getNextWordCandidates(null, prevWord)
 
     fun getNextWordCandidates(prev2Word: String?, prev1Word: String): List<String> {
         if (prev1Word.isBlank()) return emptyList()
         if (!isNativeLoaded) {
+            val merged = LinkedHashMap<String, Int>()
+            if (!prev2Word.isNullOrBlank()) {
+                val p2 = prev2Word.lowercase().replace("'", "").replace("-", "")
+                val p1 = prev1Word.lowercase().replace("'", "").replace("-", "")
+                fallbackTrigrams["$p2\u001f$p1"]?.forEach { (w, cnt) ->
+                    merged[w] = (merged[w] ?: 0) + cnt * 3
+                }
+            }
             val prevCanon = prev1Word.lowercase().replace("'", "").replace("-", "")
-            val map = fallbackBigrams[prevCanon] ?: return emptyList()
-            return map.entries
+            fallbackBigrams[prevCanon]?.forEach { (w, cnt) ->
+                merged[w] = (merged[w] ?: 0) + cnt
+            }
+            if (merged.isEmpty()) return emptyList()
+            return merged.entries
                 .sortedByDescending { it.value }
                 .map { it.key }
                 .filterNot { isWordDeleted(it.lowercase().replace("'", "")) }

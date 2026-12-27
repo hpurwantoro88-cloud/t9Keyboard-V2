@@ -17,6 +17,7 @@ add_library(opent9 SHARED
     src/lexicon_manager.cpp
     src/audio_engine.cpp
     src/dynamic_store.cpp
+    src/indonesian_morphology.cpp
     src/jni_bridge.cpp
 )
 

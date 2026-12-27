@@ -72,6 +72,8 @@ struct CandidateWord {
     uint8_t length;
     float score;
     uint32_t frequency;
+    uint8_t is_synthetic;
+    uint8_t is_completion;
 };
 
 struct StrokeState {
@@ -90,6 +92,7 @@ public:
 
     bool setLexiconData(const uint8_t* data, size_t size);
     bool isLoaded() const { return header != nullptr; }
+    void setIsIndonesian(bool isId) { isIndonesian = isId; }
     void reset();
 
     bool pushStroke(int digit, float touchX, float touchY, const SpatialScorer& scorer, const NativeConfig& config);
@@ -130,6 +133,7 @@ private:
     const DynamicStore* dynamicStore = nullptr;
     const NgramEngine* ngramEngine = nullptr;
     const TrigramEngine* trigramEngine = nullptr;
+    bool isIndonesian = false;
     char activeContextPrev2[MAX_WORD_CHARS]{};
     char activeContextWord[MAX_WORD_CHARS]{};
     uint32_t activeContextBucket = NgramEngine::INVALID_BUCKET;
@@ -151,6 +155,12 @@ private:
     void probeExactDigitSequence(const int* seq, int seqLen, float basePenalty,
                                  CandidateWord* outCands, uint8_t& candCount,
                                  uint8_t maxCands) const;
+    void probeOmissionMatches(const int* seq, int seqLen, float basePenalty,
+                              CandidateWord* outCands, uint8_t& candCount,
+                              uint8_t maxCands) const;
+    void probeStructuralTypos(const int* seq, int seqLen, float lengthScaleOffset,
+                              CandidateWord* outCands, uint8_t& candCount,
+                              uint8_t maxCands) const;
 };
 
 /**
@@ -165,6 +175,8 @@ public:
 
     bool setLexiconData(const uint8_t* data, size_t size);
     bool setSecondaryLexiconData(const uint8_t* data, size_t size);
+    void setPrimaryIsIndonesian(bool isId) { primary.setIsIndonesian(isId); }
+    void setSecondaryIsIndonesian(bool isId) { secondary.setIsIndonesian(isId); }
 
     void reset();
 

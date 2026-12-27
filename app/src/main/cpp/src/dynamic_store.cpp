@@ -71,6 +71,17 @@ inline float computeBigramScore(uint32_t hitCount, double decayFactor) {
     return static_cast<float>(std::log10(1.0 + static_cast<double>(hitCount)) * decayFactor * 2.2);
 }
 
+inline float computeTrigramScore(uint32_t hitCount, double decayFactor) {
+    return static_cast<float>(std::log10(1.0 + static_cast<double>(hitCount)) * decayFactor * 2.8);
+}
+
+inline std::string makeTrigramCtxKey(const char* prev2Canon, const char* prev1Canon) {
+    std::string key(prev2Canon);
+    key.push_back('\x1f');
+    key.append(prev1Canon);
+    return key;
+}
+
 template <typename T>
 bool writeVectorFile(const std::string& path, const std::vector<T>& snapshot) {
     if (path.empty()) return false;
@@ -93,6 +104,7 @@ bool writeVectorFile(const std::string& path, const std::vector<T>& snapshot) {
 DynamicStore::DynamicStore() {
     entries.reserve(256);
     bigrams.reserve(256);
+    trigrams.reserve(256);
 }
 
 DynamicStore::~DynamicStore() {
@@ -104,11 +116,15 @@ bool DynamicStore::init(const char* filePath) {
     std::unique_lock<std::shared_mutex> lock(storeMutex);
     dbPath = filePath;
     bigramPath = dbPath + ".bigrams";
+    trigramPath = dbPath + ".trigrams";
     entries.clear();
     bigrams.clear();
+    trigrams.clear();
     wordToIndex.clear();
     prefixIndex.clear();
     bigramByPrev.clear();
+    trigramByCtx.clear();
+    explicitPickTimestamp.clear();
     dirty.store(false, std::memory_order_release);
 
     std::ifstream file(filePath, std::ios::binary);
@@ -125,6 +141,9 @@ bool DynamicStore::init(const char* filePath) {
                 entries.clear();
                 return false;
             }
+            for (auto& e : entries) {
+                e.word[MAX_STORE_WORD_LEN - 1] = '\0';
+            }
         }
         rebuildIndicesLocked();
     }
@@ -139,9 +158,36 @@ bool DynamicStore::init(const char* filePath) {
                 bgFile.read(reinterpret_cast<char*>(bigrams.data()), bgCount * sizeof(DynamicBigramEntry));
                 if (bgFile.gcount() != static_cast<std::streamsize>(bgCount * sizeof(DynamicBigramEntry))) {
                     bigrams.clear();
+                } else {
+                    for (auto& bg : bigrams) {
+                        bg.prev_word[MAX_STORE_WORD_LEN - 1] = '\0';
+                        bg.next_word[MAX_STORE_WORD_LEN - 1] = '\0';
+                    }
                 }
             }
             rebuildBigramIndexLocked();
+        }
+    }
+
+    std::ifstream tgFile(trigramPath, std::ios::binary);
+    if (tgFile.is_open()) {
+        uint32_t tgCount = 0;
+        tgFile.read(reinterpret_cast<char*>(&tgCount), sizeof(tgCount));
+        if (tgFile.gcount() == sizeof(tgCount) && tgCount <= MAX_STORE_TRIGRAMS) {
+            trigrams.resize(tgCount);
+            if (tgCount > 0) {
+                tgFile.read(reinterpret_cast<char*>(trigrams.data()), tgCount * sizeof(DynamicTrigramEntry));
+                if (tgFile.gcount() != static_cast<std::streamsize>(tgCount * sizeof(DynamicTrigramEntry))) {
+                    trigrams.clear();
+                } else {
+                    for (auto& tg : trigrams) {
+                        tg.prev2_word[MAX_STORE_WORD_LEN - 1] = '\0';
+                        tg.prev1_word[MAX_STORE_WORD_LEN - 1] = '\0';
+                        tg.next_word[MAX_STORE_WORD_LEN - 1] = '\0';
+                    }
+                }
+            }
+            rebuildTrigramIndexLocked();
         }
     }
 
@@ -156,26 +202,34 @@ bool DynamicStore::writeBigramsToDisk(const std::string& path, const std::vector
     return writeVectorFile(path, snapshot);
 }
 
+bool DynamicStore::writeTrigramsToDisk(const std::string& path, const std::vector<DynamicTrigramEntry>& snapshot) {
+    return writeVectorFile(path, snapshot);
+}
+
 bool DynamicStore::save() {
-    std::string uPath, bPath;
+    std::string uPath, bPath, tPath;
     std::vector<DynamicEntry> uSnap;
     std::vector<DynamicBigramEntry> bSnap;
+    std::vector<DynamicTrigramEntry> tSnap;
     {
         std::shared_lock<std::shared_mutex> lock(storeMutex);
         if (dbPath.empty()) return false;
         uPath = dbPath;
         bPath = bigramPath;
+        tPath = trigramPath;
         uSnap = entries;
         bSnap = bigrams;
+        tSnap = trigrams;
     }
 
     std::lock_guard<std::mutex> ioLock(ioMutex);
     bool ok1 = writeUnigramsToDisk(uPath, uSnap);
     bool ok2 = bPath.empty() ? true : writeBigramsToDisk(bPath, bSnap);
-    if (ok1 && ok2) {
+    bool ok3 = tPath.empty() ? true : writeTrigramsToDisk(tPath, tSnap);
+    if (ok1 && ok2 && ok3) {
         dirty.store(false, std::memory_order_release);
     }
-    return ok1 && ok2;
+    return ok1 && ok2 && ok3;
 }
 
 bool DynamicStore::flushIfDirty() {
@@ -183,23 +237,27 @@ bool DynamicStore::flushIfDirty() {
         return true;
     }
 
-    std::string uPath, bPath;
+    std::string uPath, bPath, tPath;
     std::vector<DynamicEntry> uSnap;
     std::vector<DynamicBigramEntry> bSnap;
+    std::vector<DynamicTrigramEntry> tSnap;
     {
         std::shared_lock<std::shared_mutex> lock(storeMutex);
         if (dbPath.empty()) return false;
         uPath = dbPath;
         bPath = bigramPath;
+        tPath = trigramPath;
         uSnap = entries;
         bSnap = bigrams;
+        tSnap = trigrams;
     }
 
     std::lock_guard<std::mutex> ioLock(ioMutex);
     dirty.store(false, std::memory_order_release);
     bool ok1 = writeUnigramsToDisk(uPath, uSnap);
     bool ok2 = bPath.empty() ? true : writeBigramsToDisk(bPath, bSnap);
-    if (!ok1 || !ok2) {
+    bool ok3 = tPath.empty() ? true : writeTrigramsToDisk(tPath, tSnap);
+    if (!ok1 || !ok2 || !ok3) {
         dirty.store(true, std::memory_order_release);
         return false;
     }
@@ -329,6 +387,13 @@ void DynamicStore::rebuildBigramIndexLocked() {
     }
 }
 
+void DynamicStore::rebuildTrigramIndexLocked() {
+    trigramByCtx.clear();
+    for (size_t i = 0; i < trigrams.size(); ++i) {
+        trigramByCtx[makeTrigramCtxKey(trigrams[i].prev2_word, trigrams[i].prev1_word)].push_back(i);
+    }
+}
+
 int DynamicStore::findEntryIndexLocked(const char* word) const {
     if (!word) return -1;
     char canonical[MAX_STORE_WORD_LEN];
@@ -377,6 +442,36 @@ bool DynamicStore::recordUsage(const char* word, uint64_t nowSec, uint32_t weigh
     return upsertWordLocked(canonical, 100, nowSec, safeWeight);
 }
 
+bool DynamicStore::recordExplicitPick(const char* word, uint64_t nowSec) {
+    if (!word || word[0] == '\0') return false;
+    char canonical[MAX_STORE_WORD_LEN];
+    toCanonicalWord(word, canonical, MAX_STORE_WORD_LEN);
+    if (canonical[0] == '\0') return false;
+
+    std::unique_lock<std::shared_mutex> lock(storeMutex);
+    if (explicitPickTimestamp.size() >= MAX_STORE_WORDS &&
+        explicitPickTimestamp.find(canonical) == explicitPickTimestamp.end()) {
+        auto oldestIt = explicitPickTimestamp.begin();
+        for (auto it = explicitPickTimestamp.begin(); it != explicitPickTimestamp.end(); ++it) {
+            if (it->second < oldestIt->second) oldestIt = it;
+        }
+        explicitPickTimestamp.erase(oldestIt);
+    }
+    explicitPickTimestamp[canonical] = nowSec;
+    return true;
+}
+
+uint64_t DynamicStore::getExplicitPickTimestamp(const char* word) const {
+    if (!word || word[0] == '\0') return 0;
+    char canonical[MAX_STORE_WORD_LEN];
+    toCanonicalWord(word, canonical, MAX_STORE_WORD_LEN);
+    if (canonical[0] == '\0') return 0;
+
+    std::shared_lock<std::shared_mutex> lock(storeMutex);
+    auto it = explicitPickTimestamp.find(canonical);
+    return it != explicitPickTimestamp.end() ? it->second : 0;
+}
+
 bool DynamicStore::removeWord(const char* word) {
     if (!word || word[0] == '\0') return false;
     char canonical[MAX_STORE_WORD_LEN];
@@ -385,6 +480,7 @@ bool DynamicStore::removeWord(const char* word) {
 
     uint64_t nowSec = static_cast<uint64_t>(std::time(nullptr));
     std::unique_lock<std::shared_mutex> lock(storeMutex);
+    explicitPickTimestamp.erase(canonical);
     auto it = wordToIndex.find(canonical);
     if (it != wordToIndex.end()) {
         size_t idx = it->second;
@@ -424,10 +520,16 @@ bool DynamicStore::recordBigram(const char* prevWord, const char* nextWord, uint
     size_t nextLen = std::strlen(nextWord);
     if (nextLen == 0 || nextLen >= MAX_STORE_WORD_LEN) return false;
 
+    char nextCanon[MAX_STORE_WORD_LEN];
+    toCanonicalWord(nextWord, nextCanon, MAX_STORE_WORD_LEN);
+    if (nextCanon[0] == '\0') return false;
+
     std::unique_lock<std::shared_mutex> lock(storeMutex);
     auto& bucket = bigramByPrev[prevCanon];
     for (size_t idx : bucket) {
-        if (std::strcmp(bigrams[idx].next_word, nextWord) == 0) {
+        char existCanon[MAX_STORE_WORD_LEN];
+        toCanonicalWord(bigrams[idx].next_word, existCanon, MAX_STORE_WORD_LEN);
+        if (std::strcmp(existCanon, nextCanon) == 0) {
             bigrams[idx].hit_count++;
             bigrams[idx].last_used_timestamp = nowSec;
             dirty.store(true, std::memory_order_release);
@@ -461,14 +563,77 @@ bool DynamicStore::recordBigram(const char* prevWord, const char* nextWord, uint
     return true;
 }
 
+bool DynamicStore::recordTrigram(const char* prev2Word, const char* prev1Word, const char* nextWord, uint64_t nowSec) {
+    if (!prev2Word || !prev1Word || !nextWord ||
+        prev2Word[0] == '\0' || prev1Word[0] == '\0' || nextWord[0] == '\0') {
+        return false;
+    }
+
+    char prev2Canon[MAX_STORE_WORD_LEN];
+    char prev1Canon[MAX_STORE_WORD_LEN];
+    toCanonicalWord(prev2Word, prev2Canon, MAX_STORE_WORD_LEN);
+    toCanonicalWord(prev1Word, prev1Canon, MAX_STORE_WORD_LEN);
+    if (prev2Canon[0] == '\0' || prev1Canon[0] == '\0') return false;
+
+    size_t nextLen = std::strlen(nextWord);
+    if (nextLen == 0 || nextLen >= MAX_STORE_WORD_LEN) return false;
+
+    char nextCanon[MAX_STORE_WORD_LEN];
+    toCanonicalWord(nextWord, nextCanon, MAX_STORE_WORD_LEN);
+    if (nextCanon[0] == '\0') return false;
+
+    std::string ctxKey = makeTrigramCtxKey(prev2Canon, prev1Canon);
+    std::unique_lock<std::shared_mutex> lock(storeMutex);
+    auto& bucket = trigramByCtx[ctxKey];
+    for (size_t idx : bucket) {
+        char existCanon[MAX_STORE_WORD_LEN];
+        toCanonicalWord(trigrams[idx].next_word, existCanon, MAX_STORE_WORD_LEN);
+        if (std::strcmp(existCanon, nextCanon) == 0) {
+            trigrams[idx].hit_count++;
+            trigrams[idx].last_used_timestamp = nowSec;
+            dirty.store(true, std::memory_order_release);
+            return true;
+        }
+    }
+
+    if (trigrams.size() >= MAX_STORE_TRIGRAMS) {
+        size_t oldestIdx = 0;
+        uint64_t oldestTime = UINT64_MAX;
+        for (size_t i = 0; i < trigrams.size(); ++i) {
+            if (trigrams[i].last_used_timestamp < oldestTime) {
+                oldestTime = trigrams[i].last_used_timestamp;
+                oldestIdx = i;
+            }
+        }
+        trigrams.erase(trigrams.begin() + static_cast<std::ptrdiff_t>(oldestIdx));
+        rebuildTrigramIndexLocked();
+    }
+
+    DynamicTrigramEntry tg{};
+    std::strncpy(tg.prev2_word, prev2Canon, MAX_STORE_WORD_LEN - 1);
+    std::strncpy(tg.prev1_word, prev1Canon, MAX_STORE_WORD_LEN - 1);
+    std::strncpy(tg.next_word, nextWord, MAX_STORE_WORD_LEN - 1);
+    tg.hit_count = 1;
+    tg.last_used_timestamp = nowSec;
+
+    size_t newIdx = trigrams.size();
+    trigrams.push_back(tg);
+    trigramByCtx[ctxKey].push_back(newIdx);
+    dirty.store(true, std::memory_order_release);
+    return true;
+}
+
 void DynamicStore::reset() {
     {
         std::unique_lock<std::shared_mutex> lock(storeMutex);
         entries.clear();
         bigrams.clear();
+        trigrams.clear();
         wordToIndex.clear();
         prefixIndex.clear();
         bigramByPrev.clear();
+        trigramByCtx.clear();
+        explicitPickTimestamp.clear();
         dirty.store(true, std::memory_order_release);
     }
     flushIfDirty();
@@ -563,8 +728,9 @@ int DynamicStore::findNextWords(const char* prevWord, uint64_t nowSec, uint32_t 
 
         double decayFactor = computeDecayFactor(nowSec, bg.last_used_timestamp, halfLifeDays);
         DynamicBigramMatch m{};
-        size_t len = std::strlen(bg.next_word);
-        std::memcpy(m.word, bg.next_word, len + 1);
+        size_t len = strnlen(bg.next_word, MAX_STORE_WORD_LEN - 1);
+        std::memcpy(m.word, bg.next_word, len);
+        m.word[len] = '\0';
         m.length = static_cast<uint8_t>(len);
         m.score = computeBigramScore(bg.hit_count, decayFactor);
         m.hit_count = bg.hit_count;
@@ -610,6 +776,92 @@ float DynamicStore::getBigramBoost(const char* prevWord, const char* nextWord,
     return 0.0f;
 }
 
+int DynamicStore::findNextWordsByTrigram(const char* prev2Word, const char* prev1Word,
+                                         uint64_t nowSec, uint32_t halfLifeDays,
+                                         DynamicBigramMatch* outMatches, int maxMatches) const {
+    if (!prev2Word || !prev1Word || prev2Word[0] == '\0' || prev1Word[0] == '\0' ||
+        !outMatches || maxMatches <= 0) {
+        return 0;
+    }
+
+    char prev2Canon[MAX_STORE_WORD_LEN];
+    char prev1Canon[MAX_STORE_WORD_LEN];
+    toCanonicalWord(prev2Word, prev2Canon, MAX_STORE_WORD_LEN);
+    toCanonicalWord(prev1Word, prev1Canon, MAX_STORE_WORD_LEN);
+    if (prev2Canon[0] == '\0' || prev1Canon[0] == '\0') return 0;
+
+    std::string ctxKey = makeTrigramCtxKey(prev2Canon, prev1Canon);
+    std::shared_lock<std::shared_mutex> lock(storeMutex);
+    auto it = trigramByCtx.find(ctxKey);
+    if (it == trigramByCtx.end() || it->second.empty()) return 0;
+
+    std::vector<DynamicBigramMatch> list;
+    list.reserve(it->second.size());
+
+    for (size_t idx : it->second) {
+        const DynamicTrigramEntry& tg = trigrams[idx];
+        char nextCanon[MAX_STORE_WORD_LEN];
+        toCanonicalWord(tg.next_word, nextCanon, MAX_STORE_WORD_LEN);
+        auto delIt = wordToIndex.find(nextCanon);
+        if (delIt != wordToIndex.end() && entries[delIt->second].is_deleted) {
+            continue;
+        }
+
+        double decayFactor = computeDecayFactor(nowSec, tg.last_used_timestamp, halfLifeDays);
+        DynamicBigramMatch m{};
+        size_t len = strnlen(tg.next_word, MAX_STORE_WORD_LEN - 1);
+        std::memcpy(m.word, tg.next_word, len);
+        m.word[len] = '\0';
+        m.length = static_cast<uint8_t>(len);
+        m.score = computeTrigramScore(tg.hit_count, decayFactor);
+        m.hit_count = tg.hit_count;
+        list.push_back(m);
+    }
+
+    std::sort(list.begin(), list.end(), [](const DynamicBigramMatch& a, const DynamicBigramMatch& b) {
+        if (a.score != b.score) return a.score > b.score;
+        return a.hit_count > b.hit_count;
+    });
+
+    int count = std::min(static_cast<int>(list.size()), maxMatches);
+    for (int i = 0; i < count; ++i) {
+        outMatches[i] = list[i];
+    }
+    return count;
+}
+
+float DynamicStore::getTrigramBoost(const char* prev2Word, const char* prev1Word, const char* nextWord,
+                                    uint64_t nowSec, uint32_t halfLifeDays) const {
+    if (!prev2Word || !prev1Word || !nextWord ||
+        prev2Word[0] == '\0' || prev1Word[0] == '\0' || nextWord[0] == '\0') {
+        return 0.0f;
+    }
+
+    char prev2Canon[MAX_STORE_WORD_LEN];
+    char prev1Canon[MAX_STORE_WORD_LEN];
+    char nextCanon[MAX_STORE_WORD_LEN];
+    toCanonicalWord(prev2Word, prev2Canon, MAX_STORE_WORD_LEN);
+    toCanonicalWord(prev1Word, prev1Canon, MAX_STORE_WORD_LEN);
+    toCanonicalWord(nextWord, nextCanon, MAX_STORE_WORD_LEN);
+    if (prev2Canon[0] == '\0' || prev1Canon[0] == '\0' || nextCanon[0] == '\0') return 0.0f;
+
+    std::string ctxKey = makeTrigramCtxKey(prev2Canon, prev1Canon);
+    std::shared_lock<std::shared_mutex> lock(storeMutex);
+    auto it = trigramByCtx.find(ctxKey);
+    if (it == trigramByCtx.end()) return 0.0f;
+
+    for (size_t idx : it->second) {
+        const DynamicTrigramEntry& tg = trigrams[idx];
+        char candidateCanon[MAX_STORE_WORD_LEN];
+        toCanonicalWord(tg.next_word, candidateCanon, MAX_STORE_WORD_LEN);
+        if (std::strcmp(candidateCanon, nextCanon) == 0) {
+            double decayFactor = computeDecayFactor(nowSec, tg.last_used_timestamp, halfLifeDays);
+            return computeTrigramScore(tg.hit_count, decayFactor);
+        }
+    }
+    return 0.0f;
+}
+
 uint32_t DynamicStore::getHitCount(const char* word) const {
     if (!word) return 0;
     std::shared_lock<std::shared_mutex> lock(storeMutex);
@@ -641,6 +893,11 @@ size_t DynamicStore::getWordCount() const {
         if (!entry.is_deleted) count++;
     }
     return count;
+}
+
+size_t DynamicStore::getTrigramCount() const {
+    std::shared_lock<std::shared_mutex> lock(storeMutex);
+    return trigrams.size();
 }
 
 int DynamicStore::serializeAllWords(uint8_t* outBuffer, int maxBytes) const {

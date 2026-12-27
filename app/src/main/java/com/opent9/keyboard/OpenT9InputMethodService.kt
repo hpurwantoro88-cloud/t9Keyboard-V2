@@ -841,6 +841,7 @@ class OpenT9InputMethodService : InputMethodService() {
         if (hasActiveComposing || activeWordCorrectionContext != null) return
 
         val canPredict = !isPasswordMode &&
+            !EditorContextHelper.isNoSuggestionField(currentEditorInfo) &&
             keyboardView.isT9Mode &&
             keyboardView.keyAtlas.currentPage == KeyboardPage.PAGE_0_TEXT
         if (!canPredict) {
@@ -866,8 +867,16 @@ class OpenT9InputMethodService : InputMethodService() {
         }
 
         if (prevWord.isNullOrBlank()) {
-            activeCandidates = emptyList()
-            keyboardView.updateCandidates(emptyList(), isIdlePrediction = false)
+            if (ctx.isSentenceStart) {
+                val starters = com.opent9.keyboard.prediction.SentenceStarters.getStarters(
+                    NativeEngineBridge.getActiveLanguage()
+                )
+                activeCandidates = starters
+                keyboardView.updateCandidates(starters, isIdlePrediction = starters.isNotEmpty())
+            } else {
+                activeCandidates = emptyList()
+                keyboardView.updateCandidates(emptyList(), isIdlePrediction = false)
+            }
             return
         }
 

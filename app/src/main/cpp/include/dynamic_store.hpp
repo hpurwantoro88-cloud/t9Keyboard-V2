@@ -10,6 +10,7 @@
 
 constexpr size_t MAX_STORE_WORDS = 4096;
 constexpr size_t MAX_STORE_BIGRAMS = 4096;
+constexpr size_t MAX_STORE_TRIGRAMS = 4096;
 constexpr size_t MAX_STORE_WORD_LEN = 48;
 
 struct DynamicEntry {
@@ -22,6 +23,14 @@ struct DynamicEntry {
 
 struct DynamicBigramEntry {
     char prev_word[MAX_STORE_WORD_LEN];
+    char next_word[MAX_STORE_WORD_LEN];
+    uint32_t hit_count;
+    uint64_t last_used_timestamp;
+};
+
+struct DynamicTrigramEntry {
+    char prev2_word[MAX_STORE_WORD_LEN];
+    char prev1_word[MAX_STORE_WORD_LEN];
     char next_word[MAX_STORE_WORD_LEN];
     uint32_t hit_count;
     uint64_t last_used_timestamp;
@@ -42,10 +51,12 @@ public:
 
     bool addWord(const char* word, uint32_t freq, uint64_t nowSec);
     bool recordUsage(const char* word, uint64_t nowSec, uint32_t weight = 1);
+    bool recordExplicitPick(const char* word, uint64_t nowSec);
     bool removeWord(const char* word);
     void reset();
 
     bool recordBigram(const char* prevWord, const char* nextWord, uint64_t nowSec);
+    bool recordTrigram(const char* prev2Word, const char* prev1Word, const char* nextWord, uint64_t nowSec);
 
     struct DynamicMatch {
         char word[MAX_STORE_WORD_LEN];
@@ -67,6 +78,7 @@ public:
 
     uint32_t getEffectiveFrequency(const char* word, uint64_t nowSec, uint32_t halfLifeDays) const;
     uint32_t getHitCount(const char* word) const;
+    uint64_t getExplicitPickTimestamp(const char* word) const;
     bool isCustomWord(const char* word) const;
     bool isDeleted(const char* word) const;
 
@@ -76,10 +88,18 @@ public:
     int findNextWords(const char* prevWord, uint64_t nowSec, uint32_t halfLifeDays,
                       DynamicBigramMatch* outMatches, int maxMatches) const;
 
+    int findNextWordsByTrigram(const char* prev2Word, const char* prev1Word,
+                               uint64_t nowSec, uint32_t halfLifeDays,
+                               DynamicBigramMatch* outMatches, int maxMatches) const;
+
     float getBigramBoost(const char* prevWord, const char* nextWord,
                          uint64_t nowSec, uint32_t halfLifeDays) const;
 
+    float getTrigramBoost(const char* prev2Word, const char* prev1Word, const char* nextWord,
+                          uint64_t nowSec, uint32_t halfLifeDays) const;
+
     size_t getWordCount() const;
+    size_t getTrigramCount() const;
     int serializeAllWords(uint8_t* outBuffer, int maxBytes) const;
 
 private:
@@ -87,12 +107,16 @@ private:
 
     std::string dbPath;
     std::string bigramPath;
+    std::string trigramPath;
     std::vector<DynamicEntry> entries;
     std::vector<DynamicBigramEntry> bigrams;
+    std::vector<DynamicTrigramEntry> trigrams;
 
     std::unordered_map<std::string, size_t> wordToIndex;
     std::unordered_map<uint64_t, std::vector<size_t>> prefixIndex;
     std::unordered_map<std::string, std::vector<size_t>> bigramByPrev;
+    std::unordered_map<std::string, std::vector<size_t>> trigramByCtx;
+    std::unordered_map<std::string, uint64_t> explicitPickTimestamp;
 
     mutable std::shared_mutex storeMutex;
     std::mutex ioMutex;
@@ -105,7 +129,9 @@ private:
     bool upsertWordLocked(const char* canonical, uint32_t freq, uint64_t nowSec, uint32_t hitWeight);
     void rebuildIndicesLocked();
     void rebuildBigramIndexLocked();
+    void rebuildTrigramIndexLocked();
 
     static bool writeUnigramsToDisk(const std::string& path, const std::vector<DynamicEntry>& snapshot);
     static bool writeBigramsToDisk(const std::string& path, const std::vector<DynamicBigramEntry>& snapshot);
+    static bool writeTrigramsToDisk(const std::string& path, const std::vector<DynamicTrigramEntry>& snapshot);
 };

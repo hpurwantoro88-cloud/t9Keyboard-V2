@@ -66,4 +66,32 @@ class IndonesianOrthographyTest {
         assertEquals("bisakah", withExact[0])
         assertEquals("bisalah", withExact[1])
     }
+
+    @Test
+    fun testRestrictedPunAndProductiveSuffixes() {
+        // "buku" = [2,8,5,8], "pun" = [7,8,6] -> non-particle stem must NOT concatenate "-pun"
+        val bukupunDigits = listOf(2, 8, 5, 8, 7, 8, 6)
+        val resNonParticle = IndonesianOrthography.processCandidates(listOf("buku"), bukupunDigits)
+        assertFalse("buku + pun must not be concatenated", resNonParticle.contains("bukupun"))
+
+        // "walau" = [9,2,5,2,8], "pun" = [7,8,6] -> lexicalized particle stem allowed
+        val walaupunDigits = listOf(9, 2, 5, 2, 8, 7, 8, 6)
+        val resParticle = IndonesianOrthography.processCandidates(listOf("walau"), walaupunDigits)
+        assertTrue("walau + pun must be allowed", resParticle.contains("walaupun"))
+
+        // "makan" = [6,2,5,2,6], "an" = [2,6] -> makanan allowed
+        val makananDigits = listOf(6, 2, 5, 2, 6, 2, 6)
+        val resMakanan = IndonesianOrthography.processCandidates(listOf("makan"), makananDigits)
+        assertTrue(resMakanan.contains("makanan"))
+
+        // "dimakan" + "an" must be rejected (invalid di-...-an combination)
+        val dimakananDigits = listOf(3, 4, 6, 2, 5, 2, 6, 2, 6)
+        val resInvalid = IndonesianOrthography.processCandidates(listOf("dimakan"), dimakananDigits)
+        assertFalse(resInvalid.contains("dimakanan"))
+
+        // Case-insensitive duplicate prevention
+        val bukunyaDigits = listOf(2, 8, 5, 8, 6, 9, 2)
+        val resDedup = IndonesianOrthography.processCandidates(listOf("Bukunya", "buku"), bukunyaDigits)
+        assertEquals(1, resDedup.count { it.equals("bukunya", ignoreCase = true) })
+    }
 }
