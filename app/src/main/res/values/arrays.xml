@@ -25,11 +25,13 @@
         <item>Disabled</item>
         <item>Left-Handed</item>
         <item>Right-Handed</item>
+        <item>Middle (Quick Punctuation)</item>
     </string-array>
     <string-array name="pref_one_handed_values">
         <item>0</item>
         <item>1</item>
         <item>2</item>
+        <item>3</item>
     </string-array>
 
     <string-array name="pref_landscape_layout_entries">

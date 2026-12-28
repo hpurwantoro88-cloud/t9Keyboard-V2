@@ -26,11 +26,13 @@
         <item>Nonaktif</item>
         <item>Tangan Kiri</item>
         <item>Tangan Kanan</item>
+        <item>Tengah (Tanda Baca Cepat)</item>
     </string-array>
     <string-array name="pref_one_handed_values">
         <item>0</item>
         <item>1</item>
         <item>2</item>
+        <item>3</item>
     </string-array>
 
     <string-array name="pref_landscape_layout_entries">

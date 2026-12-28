@@ -311,18 +311,25 @@ class OpenT9InputMethodService : InputMethodService() {
             }
         }
 
-        keyboardView.onLandscapePanelAction = { action ->
+        keyboardView.onLandscapePanelKeyAction = { panelKey ->
             LandscapePanelActionHandler.handleAction(
-                action = action,
+                action = panelKey.action,
                 ic = currentInputConnection,
                 hasActiveComposing = hasActiveComposing,
                 commitActiveCandidate = { addSpace -> commitActiveCandidate(addSpace) },
                 commitMultiTapActive = { commitMultiTapActive() },
                 flushMultiTapWord = { flushMultiTapWord() },
                 updateAutoCaps = { clearManual -> updateAutoCaps(clearManual) },
-                onSwapSide = { settingsObserver.swapLandscapeDockSide() },
+                onSwapSide = {
+                    if (keyboardView.keyAtlas.landscapePanelLayout.dock == com.opent9.keyboard.ui.LandscapePanelDock.PORTRAIT_MIDDLE) {
+                        settingsObserver.swapOneHandedMode()
+                    } else {
+                        settingsObserver.swapLandscapeDockSide()
+                    }
+                },
                 onSwitchToPage = { targetPage -> switchToPage(targetPage) },
-                onHideKeyboard = { requestHideSelf(0) }
+                onHideKeyboard = { requestHideSelf(0) },
+                commitText = panelKey.label
             )
         }
     }

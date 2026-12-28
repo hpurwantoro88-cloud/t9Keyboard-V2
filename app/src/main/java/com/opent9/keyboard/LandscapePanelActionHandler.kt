@@ -22,7 +22,8 @@ object LandscapePanelActionHandler {
         updateAutoCaps: (Boolean) -> Unit,
         onSwapSide: () -> Unit,
         onSwitchToPage: (KeyboardPage) -> Unit,
-        onHideKeyboard: () -> Unit
+        onHideKeyboard: () -> Unit,
+        commitText: String = ""
     ) {
         when (action) {
             LandscapePanelAction.SWAP_SIDE -> {
@@ -76,6 +77,12 @@ object LandscapePanelActionHandler {
             LandscapePanelAction.TAB -> {
                 ic.commitText("\t", 1)
                 updateAutoCaps(false)
+            }
+            LandscapePanelAction.COMMIT_TEXT -> {
+                if (commitText.isNotEmpty()) {
+                    ic.commitText(commitText, 1)
+                    updateAutoCaps(false)
+                }
             }
             LandscapePanelAction.SWAP_SIDE,
             LandscapePanelAction.EMOJI,

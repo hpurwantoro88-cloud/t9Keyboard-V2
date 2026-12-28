@@ -35,8 +35,7 @@ class KeyboardAccessibilityHelper(
         }
 
         if (keyAtlas.isLandscapePanelActive &&
-            (keyAtlas.currentPage == KeyboardPage.PAGE_0_TEXT ||
-                keyAtlas.currentPage == KeyboardPage.PAGE_1_NUM_SYM)
+            keyAtlas.landscapePanelLayout.isVisibleOnPage(keyAtlas.currentPage)
         ) {
             val panelKey = keyAtlas.findLandscapePanelKeyAt(x, y)
             if (panelKey != null) {
@@ -59,6 +58,10 @@ class KeyboardAccessibilityHelper(
 
     internal fun collectVisibleVirtualViews(virtualViewIds: MutableList<Int>) {
         getVisibleVirtualViews(virtualViewIds)
+    }
+
+    internal fun populateNodeForTest(virtualViewId: Int, node: AccessibilityNodeInfoCompat) {
+        onPopulateNodeForVirtualView(virtualViewId, node)
     }
 
     override fun getVisibleVirtualViews(virtualViewIds: MutableList<Int>) {
@@ -103,8 +106,7 @@ class KeyboardAccessibilityHelper(
             }
         }
         if (keyAtlas.isLandscapePanelActive &&
-            (keyAtlas.currentPage == KeyboardPage.PAGE_0_TEXT ||
-                keyAtlas.currentPage == KeyboardPage.PAGE_1_NUM_SYM)
+            keyAtlas.landscapePanelLayout.isVisibleOnPage(keyAtlas.currentPage)
         ) {
             for (i in 0 until keyAtlas.landscapePanelLayout.activeKeyCount) {
                 val pKey = keyAtlas.landscapePanelLayout.getKey(i)
@@ -168,7 +170,7 @@ class KeyboardAccessibilityHelper(
                 }
                 if (pKey != null) {
                     pKey.bounds.round(bounds)
-                    node.contentDescription = pKey.action.name.replace('_', ' ').lowercase()
+                    node.contentDescription = describePanelKey(pKey)
                 } else {
                     node.contentDescription = ""
                 }
@@ -265,6 +267,28 @@ class KeyboardAccessibilityHelper(
         EmojiAtlas.CTRL_DEL -> "Delete"
         EmojiAtlas.CTRL_ENTER -> "Enter"
         else -> ""
+    }
+
+    private fun describePanelKey(pKey: LandscapePanelKey): String = when (pKey.action) {
+        LandscapePanelAction.SWAP_SIDE ->
+            if (keyAtlas.landscapePanelLayout.dock == LandscapePanelDock.PORTRAIT_MIDDLE) {
+                "Switch one-handed mode"
+            } else {
+                "Swap panel side"
+            }
+        LandscapePanelAction.HIDE_IME -> "Hide keyboard"
+        LandscapePanelAction.COMMIT_TEXT -> when (pKey.label) {
+            "," -> "Comma"
+            "." -> "Period"
+            "?" -> "Question mark"
+            "!" -> "Exclamation mark"
+            "@" -> "At sign"
+            "-" -> "Hyphen"
+            "/" -> "Slash"
+            "\"" -> "Quotation mark"
+            else -> pKey.label
+        }
+        else -> pKey.action.name.replace('_', ' ').lowercase()
     }
 
     private fun describeKey(key: KeyInfo): String {

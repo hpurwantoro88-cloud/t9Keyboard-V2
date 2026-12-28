@@ -70,6 +70,7 @@ object KeyboardDimensionCalculator {
             }
             !isLandscape && oneHandedMode == 1 -> LandscapeLayoutSpec(0f, w * 0.85f, LandscapePanelDock.NONE)
             !isLandscape && oneHandedMode == 2 -> LandscapeLayoutSpec(w * 0.15f, w * 0.85f, LandscapePanelDock.NONE)
+            !isLandscape && oneHandedMode == 3 -> LandscapeLayoutSpec(w * 0.075f, w * 0.85f, LandscapePanelDock.PORTRAIT_MIDDLE)
             widthDp > 600f && !isLandscape -> {
                 val cWidth = minOf(w, maxErgonomicWidthPx)
                 LandscapeLayoutSpec((w - cWidth) / 2f, cWidth, LandscapePanelDock.NONE)

@@ -6,7 +6,8 @@ enum class LandscapePanelDock {
     NONE,
     LEFT,
     RIGHT,
-    CENTER
+    CENTER,
+    PORTRAIT_MIDDLE
 }
 
 enum class LandscapePanelAction {
@@ -25,7 +26,8 @@ enum class LandscapePanelAction {
     TAB,
     SWAP_SIDE,
     EMOJI,
-    HIDE_IME
+    HIDE_IME,
+    COMMIT_TEXT
 }
 
 data class LandscapePanelKey(
@@ -51,6 +53,14 @@ class LandscapePanelLayout {
     val isActive: Boolean
         get() = dock != LandscapePanelDock.NONE && activeKeyCount > 0
 
+    fun isVisibleOnPage(page: KeyboardPage): Boolean = when (dock) {
+        LandscapePanelDock.PORTRAIT_MIDDLE -> page == KeyboardPage.PAGE_0_TEXT
+        LandscapePanelDock.LEFT,
+        LandscapePanelDock.RIGHT,
+        LandscapePanelDock.CENTER -> page == KeyboardPage.PAGE_0_TEXT || page == KeyboardPage.PAGE_1_NUM_SYM
+        LandscapePanelDock.NONE -> false
+    }
+
     val leftPanelBounds = RectF()
     val rightPanelBounds = RectF()
 
@@ -70,7 +80,8 @@ class LandscapePanelLayout {
         density: Float,
         t9OffsetX: Float,
         t9ContentWidth: Float,
-        requestedDock: LandscapePanelDock
+        requestedDock: LandscapePanelDock,
+        stripHeight: Float = 0f
     ) {
         currentDensity = density
         activeKeyCount = 0
@@ -117,6 +128,18 @@ class LandscapePanelLayout {
                 leftPanelBounds.set(0f, 0f, leftWidth, totalHeight)
                 rightPanelBounds.set(rightLeft, 0f, totalWidth, totalHeight)
                 populateCenterGutters(leftWidth, rightLeft, rightWidth, totalHeight, keyMargin)
+            }
+            LandscapePanelDock.PORTRAIT_MIDDLE -> {
+                val leftWidth = t9OffsetX
+                val rightLeft = t9OffsetX + t9ContentWidth
+                val rightWidth = totalWidth - rightLeft
+                if (leftWidth < 24f * density || rightWidth < 24f * density) {
+                    dock = LandscapePanelDock.NONE
+                    return
+                }
+                leftPanelBounds.set(0f, 0f, leftWidth, totalHeight)
+                rightPanelBounds.set(rightLeft, 0f, totalWidth, totalHeight)
+                populatePortraitMiddleGutters(leftWidth, rightLeft, rightWidth, totalHeight, stripHeight, 2f * density)
             }
             LandscapePanelDock.NONE -> {}
         }
@@ -200,6 +223,47 @@ class LandscapePanelLayout {
         addGutterKey(rightLeft, rightWidth, 3, LandscapePanelAction.HIDE_IME, "Hide")
     }
 
+    private fun populatePortraitMiddleGutters(
+        leftWidth: Float,
+        rightLeft: Float,
+        rightWidth: Float,
+        totalHeight: Float,
+        stripHeight: Float,
+        keyMargin: Float
+    ) {
+        val hasStrip = stripHeight > 0f && stripHeight < totalHeight
+        val keypadTop = if (hasStrip) stripHeight else 0f
+        val rowH = (totalHeight - keypadTop) / 4f
+
+        fun addRectKey(left: Float, top: Float, right: Float, bottom: Float, action: LandscapePanelAction, label: String) {
+            val k = keyPool[activeKeyCount++]
+            k.action = action
+            k.label = label
+            k.bounds.set(left + keyMargin, top + keyMargin, right - keyMargin, bottom - keyMargin)
+        }
+
+        // Strip corner utility keys
+        if (hasStrip) {
+            addRectKey(0f, 0f, leftWidth, stripHeight, LandscapePanelAction.SWAP_SIDE, "⇄")
+            addRectKey(rightLeft, 0f, rightLeft + rightWidth, stripHeight, LandscapePanelAction.HIDE_IME, "⌄")
+        }
+
+        // Model B — Quick Punctuation Rail
+        // Left rail: , . ? !
+        val leftLabels = arrayOf(",", ".", "?", "!")
+        for (r in 0..3) {
+            val top = keypadTop + (r * rowH)
+            addRectKey(0f, top, leftWidth, top + rowH, LandscapePanelAction.COMMIT_TEXT, leftLabels[r])
+        }
+
+        // Right rail: @ - / "
+        val rightLabels = arrayOf("@", "-", "/", "\"")
+        for (r in 0..3) {
+            val top = keypadTop + (r * rowH)
+            addRectKey(rightLeft, top, rightLeft + rightWidth, top + rowH, LandscapePanelAction.COMMIT_TEXT, rightLabels[r])
+        }
+    }
+
     fun findKeyAt(x: Float, y: Float): LandscapePanelKey? {
         if (!isActive) return null
         val inPanel = (!leftPanelBounds.isEmpty && leftPanelBounds.contains(x, y)) ||
@@ -211,7 +275,7 @@ class LandscapePanelLayout {
             if (k.bounds.contains(x, y)) return k
         }
 
-        // Margin tolerance fallback inside panel bounds
+        // Margin tolerance fallback inside panel bounds (clamped to owning gutter)
         val tol = 6f * currentDensity
         for (i in 0 until activeKeyCount) {
             val k = keyPool[i]
@@ -225,8 +289,9 @@ class LandscapePanelLayout {
     }
 
     fun isTouchInsideKey(key: LandscapePanelKey, x: Float, y: Float): Boolean {
-        val tol = 8f * currentDensity
-        return x >= key.bounds.left - tol && x <= key.bounds.right + tol &&
-            y >= key.bounds.top - tol && y <= key.bounds.bottom + tol
+        val xTol = if (dock == LandscapePanelDock.PORTRAIT_MIDDLE) 2f * currentDensity else 8f * currentDensity
+        val yTol = 8f * currentDensity
+        return x >= key.bounds.left - xTol && x <= key.bounds.right + xTol &&
+            y >= key.bounds.top - yTol && y <= key.bounds.bottom + yTol
     }
 }

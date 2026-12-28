@@ -183,6 +183,7 @@ open class T9KeyboardView @JvmOverloads constructor(
     var onEmojiDelFlickAction: ((FlickDirection) -> Unit)? = null
     var onEmojiTabChangedAction: ((Int) -> Unit)? = null
     var onLandscapePanelAction: ((LandscapePanelAction) -> Unit)? = null
+    var onLandscapePanelKeyAction: ((LandscapePanelKey) -> Unit)? = null
 
     var isDarkMode: Boolean = true
         private set
@@ -505,7 +506,9 @@ open class T9KeyboardView @JvmOverloads constructor(
                 imeAction = imeAction,
                 density = resources.displayMetrics.density
             )
-            if (keyAtlas.isLandscapePanelActive) {
+            if (keyAtlas.isLandscapePanelActive &&
+                keyAtlas.landscapePanelLayout.isVisibleOnPage(keyAtlas.currentPage)
+            ) {
                 landscapePanelRenderer.drawPanel(
                     canvas = canvas,
                     layout = keyAtlas.landscapePanelLayout,
@@ -576,8 +579,10 @@ open class T9KeyboardView @JvmOverloads constructor(
             getDisplayLabel = { getDisplayLabel(it) }
         )
 
-        // 3. Draw Landscape Utility / Edit Panel (when active)
-        if (keyAtlas.isLandscapePanelActive) {
+        // 3. Draw Landscape Utility / Edit Panel or Portrait Middle Quick Punctuation Rail (when active on current page)
+        if (keyAtlas.isLandscapePanelActive &&
+            keyAtlas.landscapePanelLayout.isVisibleOnPage(keyAtlas.currentPage)
+        ) {
             landscapePanelRenderer.drawPanel(
                 canvas = canvas,
                 layout = keyAtlas.landscapePanelLayout,
@@ -737,7 +742,7 @@ open class T9KeyboardView @JvmOverloads constructor(
 
     override fun onLandscapePanelKeyTap(key: LandscapePanelKey) {
         playClickFeedback()
-        onLandscapePanelAction?.invoke(key.action)
+        onLandscapePanelKeyAction?.invoke(key) ?: onLandscapePanelAction?.invoke(key.action)
     }
 
     override fun onLandscapePanelTouchStateChanged(activePanelKeyId: Int?) {

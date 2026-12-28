@@ -91,6 +91,15 @@ class SettingsObserver(
     fun getKeyboardHeightDp(): Int = prefs.getInt("keyboard_height", 260)
     fun getCandidateFontSizeSp(): Int = prefs.getInt("candidate_font_size", 16)
     fun getOneHandedMode(): Int = (prefs.getString("one_handed_mode", "0") ?: "0").toIntOrNull() ?: 0
+    fun swapOneHandedMode() {
+        val next = when (getOneHandedMode()) {
+            3 -> 2 // Middle -> Right
+            2 -> 1 // Right -> Left
+            1 -> 0 // Left -> Disabled (Full)
+            else -> 3
+        }
+        prefs.edit().putString("one_handed_mode", next.toString()).apply()
+    }
     fun getLandscapeLayoutMode(): String = prefs.getString("landscape_layout_mode", "left") ?: "left"
     fun swapLandscapeDockSide() {
         val next = if (getLandscapeLayoutMode() == "right") "left" else "right"

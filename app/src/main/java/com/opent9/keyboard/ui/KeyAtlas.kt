@@ -356,16 +356,26 @@ class KeyAtlas {
         // 2 & 3. Movable action keys and utility row keys (Column 3 and Row 3)
         applyPage0RearrangedLayout(layoutOrder, offsetX)
 
-        computePage1Geometry(contentWidth, height, density, offsetX)
+        val p1Width = if (landscapePanelDock == LandscapePanelDock.PORTRAIT_MIDDLE) width else contentWidth
+        val p1OffsetX = if (landscapePanelDock == LandscapePanelDock.PORTRAIT_MIDDLE) 0f else offsetX
+        computePage1Geometry(p1Width, height, density, p1OffsetX)
 
-        // In Landscape Compact+Panel mode, 10-column symbol pages and 7-column emoji grid use full width
+        // In Landscape Compact+Panel or Portrait Middle mode, 10-column symbol pages and 7-column emoji grid use full width
         val fullOrContentWidth = if (landscapePanelDock != LandscapePanelDock.NONE) width else contentWidth
         val fullOrOffsetX = if (landscapePanelDock != LandscapePanelDock.NONE) 0f else offsetX
         computePage23Geometry(page2Keys, fullOrContentWidth, height, density, fullOrOffsetX)
         computePage23Geometry(page3Keys, fullOrContentWidth, height, density, fullOrOffsetX)
         emojiAtlas.computeLayout(fullOrContentWidth, height, density, fullOrOffsetX)
 
-        landscapePanelLayout.computeLayout(width, height, density, offsetX, contentWidth, landscapePanelDock)
+        landscapePanelLayout.computeLayout(
+            totalWidth = width,
+            totalHeight = height,
+            density = density,
+            t9OffsetX = offsetX,
+            t9ContentWidth = contentWidth,
+            requestedDock = landscapePanelDock,
+            stripHeight = stripHeight
+        )
         updatePageLayout(currentPage)
     }
 
@@ -568,7 +578,7 @@ class KeyAtlas {
     }
 
     fun findLandscapePanelKeyAt(x: Float, y: Float): LandscapePanelKey? {
-        if (currentPage != KeyboardPage.PAGE_0_TEXT && currentPage != KeyboardPage.PAGE_1_NUM_SYM) {
+        if (!landscapePanelLayout.isVisibleOnPage(currentPage)) {
             return null
         }
         return landscapePanelLayout.findKeyAt(x, y)
@@ -618,7 +628,9 @@ class KeyAtlas {
         }
 
         if (currentPage == KeyboardPage.PAGE_1_NUM_SYM) {
-            if (isLandscapePanelActive && (x < lastOffsetX || x > lastOffsetX + lastContentWidth)) {
+            if (isLandscapePanelActive && landscapePanelLayout.isVisibleOnPage(currentPage) &&
+                (x < lastOffsetX || x > lastOffsetX + lastContentWidth)
+            ) {
                 return null
             }
             // If in operator scroll container, handled directly by TouchGestureTracker
@@ -648,7 +660,11 @@ class KeyAtlas {
 
         if (y < stripHeight) return null
         if (rowHeight <= 0f || colWidth <= 0f) return null
-        val marginTol = 8f * density
+        val marginTol = if (landscapePanelLayout.dock == LandscapePanelDock.PORTRAIT_MIDDLE && isLandscapePanelActive) {
+            0f
+        } else {
+            8f * density
+        }
         if (x < lastOffsetX - marginTol || x > lastOffsetX + (4f * colWidth) + marginTol) {
             return null
         }

@@ -50,8 +50,26 @@ class LandscapePanelRenderer(
         }
 
         // 2. Panel keys
-        val cornerRadius = 7f * density
+        val isMiddle = layout.dock == LandscapePanelDock.PORTRAIT_MIDDLE
+        val cornerRadius = if (isMiddle) 6f * density else 7f * density
         val count = layout.activeKeyCount
+
+        if (isMiddle && count >= 2 && layout.getKey(0).action == LandscapePanelAction.SWAP_SIDE) {
+            val stripBottom = layout.getKey(0).bounds.bottom + (2f * density)
+            if (!layout.leftPanelBounds.isEmpty) {
+                canvas.drawLine(
+                    layout.leftPanelBounds.left, stripBottom,
+                    layout.leftPanelBounds.right, stripBottom, dividerPaint
+                )
+            }
+            if (!layout.rightPanelBounds.isEmpty) {
+                canvas.drawLine(
+                    layout.rightPanelBounds.left, stripBottom,
+                    layout.rightPanelBounds.right, stripBottom, dividerPaint
+                )
+            }
+        }
+
         for (i in 0 until count) {
             val key = layout.getKey(i)
             if (key.bounds.isEmpty) continue
@@ -67,6 +85,15 @@ class LandscapePanelRenderer(
                 LandscapePanelAction.HIDE_IME -> {
                     drawHideKeyboardIcon(canvas, cx, cy, density, minOf(key.bounds.width(), key.bounds.height()))
                 }
+                LandscapePanelAction.COMMIT_TEXT -> {
+                    val originalSize = primaryTextPaint.textSize
+                    if (key.bounds.width() < 34f * density) {
+                        primaryTextPaint.textSize = (originalSize * 0.88f).coerceAtLeast(11f * density)
+                    }
+                    val y = cy - ((primaryTextPaint.descent() + primaryTextPaint.ascent()) / 2f)
+                    canvas.drawText(key.label, cx, y, primaryTextPaint)
+                    primaryTextPaint.textSize = originalSize
+                }
                 LandscapePanelAction.CURSOR_UP,
                 LandscapePanelAction.CURSOR_DOWN,
                 LandscapePanelAction.CURSOR_LEFT,
@@ -76,7 +103,7 @@ class LandscapePanelRenderer(
                     canvas.drawText(key.label, cx, y, primaryTextPaint)
                 }
                 LandscapePanelAction.SWAP_SIDE -> {
-                    val displayLabel = if (key.bounds.width() >= 96f * density) "⇄ Tukar" else "⇄"
+                    val displayLabel = if (!isMiddle && key.bounds.width() >= 96f * density) "⇄ Tukar" else "⇄"
                     drawAutoFitLabel(canvas, displayLabel, cx, cy, key.bounds.width(), density)
                 }
                 else -> {
