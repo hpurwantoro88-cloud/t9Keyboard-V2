@@ -50,11 +50,11 @@ class LandscapePanelRenderer(
         }
 
         // 2. Panel keys
-        val isMiddle = layout.dock == LandscapePanelDock.PORTRAIT_MIDDLE
-        val cornerRadius = if (isMiddle) 6f * density else 7f * density
+        val isPortraitOneHanded = layout.dock.isPortraitOneHanded
+        val cornerRadius = if (isPortraitOneHanded) 6f * density else 7f * density
         val count = layout.activeKeyCount
 
-        if (isMiddle && count >= 2 && layout.getKey(0).action == LandscapePanelAction.SWAP_SIDE) {
+        if (isPortraitOneHanded && count >= 2 && layout.getKey(0).action == LandscapePanelAction.SWAP_SIDE) {
             val stripBottom = layout.getKey(0).bounds.bottom + (2f * density)
             if (!layout.leftPanelBounds.isEmpty) {
                 canvas.drawLine(
@@ -103,7 +103,7 @@ class LandscapePanelRenderer(
                     canvas.drawText(key.label, cx, y, primaryTextPaint)
                 }
                 LandscapePanelAction.SWAP_SIDE -> {
-                    val displayLabel = if (!isMiddle && key.bounds.width() >= 96f * density) "⇄ Tukar" else "⇄"
+                    val displayLabel = if (!isPortraitOneHanded && key.bounds.width() >= 96f * density) "⇄ Tukar" else "⇄"
                     drawAutoFitLabel(canvas, displayLabel, cx, cy, key.bounds.width(), density)
                 }
                 else -> {

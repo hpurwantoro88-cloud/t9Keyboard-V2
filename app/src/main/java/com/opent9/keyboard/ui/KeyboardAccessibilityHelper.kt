@@ -271,7 +271,7 @@ class KeyboardAccessibilityHelper(
 
     private fun describePanelKey(pKey: LandscapePanelKey): String = when (pKey.action) {
         LandscapePanelAction.SWAP_SIDE ->
-            if (keyAtlas.landscapePanelLayout.dock == LandscapePanelDock.PORTRAIT_MIDDLE) {
+            if (keyAtlas.landscapePanelLayout.dock.isPortraitOneHanded) {
                 "Switch one-handed mode"
             } else {
                 "Swap panel side"

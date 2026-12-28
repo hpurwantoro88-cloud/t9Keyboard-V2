@@ -321,7 +321,7 @@ class OpenT9InputMethodService : InputMethodService() {
                 flushMultiTapWord = { flushMultiTapWord() },
                 updateAutoCaps = { clearManual -> updateAutoCaps(clearManual) },
                 onSwapSide = {
-                    if (keyboardView.keyAtlas.landscapePanelLayout.dock == com.opent9.keyboard.ui.LandscapePanelDock.PORTRAIT_MIDDLE) {
+                    if (keyboardView.keyAtlas.landscapePanelLayout.dock.isPortraitOneHanded) {
                         settingsObserver.swapOneHandedMode()
                     } else {
                         settingsObserver.swapLandscapeDockSide()

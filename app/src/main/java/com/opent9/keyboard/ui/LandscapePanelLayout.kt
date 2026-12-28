@@ -7,7 +7,12 @@ enum class LandscapePanelDock {
     LEFT,
     RIGHT,
     CENTER,
-    PORTRAIT_MIDDLE
+    PORTRAIT_LEFT,
+    PORTRAIT_RIGHT,
+    PORTRAIT_MIDDLE;
+
+    val isPortraitOneHanded: Boolean
+        get() = this == PORTRAIT_LEFT || this == PORTRAIT_RIGHT || this == PORTRAIT_MIDDLE
 }
 
 enum class LandscapePanelAction {
@@ -54,6 +59,8 @@ class LandscapePanelLayout {
         get() = dock != LandscapePanelDock.NONE && activeKeyCount > 0
 
     fun isVisibleOnPage(page: KeyboardPage): Boolean = when (dock) {
+        LandscapePanelDock.PORTRAIT_LEFT,
+        LandscapePanelDock.PORTRAIT_RIGHT,
         LandscapePanelDock.PORTRAIT_MIDDLE -> page == KeyboardPage.PAGE_0_TEXT
         LandscapePanelDock.LEFT,
         LandscapePanelDock.RIGHT,
@@ -128,6 +135,25 @@ class LandscapePanelLayout {
                 leftPanelBounds.set(0f, 0f, leftWidth, totalHeight)
                 rightPanelBounds.set(rightLeft, 0f, totalWidth, totalHeight)
                 populateCenterGutters(leftWidth, rightLeft, rightWidth, totalHeight, keyMargin)
+            }
+            LandscapePanelDock.PORTRAIT_LEFT -> {
+                val gutterLeft = t9OffsetX + t9ContentWidth
+                val gutterWidth = totalWidth - gutterLeft
+                if (gutterWidth < 24f * density || stripHeight <= 0f || stripHeight >= totalHeight) {
+                    dock = LandscapePanelDock.NONE
+                    return
+                }
+                rightPanelBounds.set(gutterLeft, 0f, totalWidth, stripHeight)
+                populateSingleGutterStripKeys(gutterLeft, gutterWidth, stripHeight, 2f * density)
+            }
+            LandscapePanelDock.PORTRAIT_RIGHT -> {
+                val gutterWidth = t9OffsetX
+                if (gutterWidth < 24f * density || stripHeight <= 0f || stripHeight >= totalHeight) {
+                    dock = LandscapePanelDock.NONE
+                    return
+                }
+                leftPanelBounds.set(0f, 0f, gutterWidth, stripHeight)
+                populateSingleGutterStripKeys(0f, gutterWidth, stripHeight, 2f * density)
             }
             LandscapePanelDock.PORTRAIT_MIDDLE -> {
                 val leftWidth = t9OffsetX
@@ -223,6 +249,35 @@ class LandscapePanelLayout {
         addGutterKey(rightLeft, rightWidth, 3, LandscapePanelAction.HIDE_IME, "Hide")
     }
 
+    private fun populateSingleGutterStripKeys(
+        gutterLeft: Float,
+        gutterWidth: Float,
+        stripHeight: Float,
+        keyMargin: Float
+    ) {
+        val halfWidth = gutterWidth / 2f
+
+        val swapKey = keyPool[activeKeyCount++]
+        swapKey.action = LandscapePanelAction.SWAP_SIDE
+        swapKey.label = "⇄"
+        swapKey.bounds.set(
+            gutterLeft + keyMargin,
+            keyMargin,
+            gutterLeft + halfWidth - (keyMargin / 2f),
+            stripHeight - keyMargin
+        )
+
+        val hideKey = keyPool[activeKeyCount++]
+        hideKey.action = LandscapePanelAction.HIDE_IME
+        hideKey.label = "⌄"
+        hideKey.bounds.set(
+            gutterLeft + halfWidth + (keyMargin / 2f),
+            keyMargin,
+            gutterLeft + gutterWidth - keyMargin,
+            stripHeight - keyMargin
+        )
+    }
+
     private fun populatePortraitMiddleGutters(
         leftWidth: Float,
         rightLeft: Float,
@@ -289,7 +344,7 @@ class LandscapePanelLayout {
     }
 
     fun isTouchInsideKey(key: LandscapePanelKey, x: Float, y: Float): Boolean {
-        val xTol = if (dock == LandscapePanelDock.PORTRAIT_MIDDLE) 2f * currentDensity else 8f * currentDensity
+        val xTol = if (dock.isPortraitOneHanded) 2f * currentDensity else 8f * currentDensity
         val yTol = 8f * currentDensity
         return x >= key.bounds.left - xTol && x <= key.bounds.right + xTol &&
             y >= key.bounds.top - yTol && y <= key.bounds.bottom + yTol

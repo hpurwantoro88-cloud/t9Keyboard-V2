@@ -37,8 +37,8 @@ class PortraitMiddleModeTest {
             oneHandedMode = 3,
             landscapeLayoutMode = "left"
         )
-        assertEquals(81f, spec.offsetX, 0.01f)
-        assertEquals(918f, spec.contentWidth, 0.01f)
+        assertEquals(118.8f, spec.offsetX, 0.01f)
+        assertEquals(842.4f, spec.contentWidth, 0.01f)
         assertEquals(LandscapePanelDock.PORTRAIT_MIDDLE, spec.panelDock)
     }
 
@@ -61,8 +61,8 @@ class PortraitMiddleModeTest {
             width = 1080f,
             height = 780f,
             density = 3f,
-            offsetX = 81f,
-            contentWidth = 918f,
+            offsetX = 118.8f,
+            contentWidth = 842.4f,
             landscapePanelDock = LandscapePanelDock.PORTRAIT_MIDDLE
         )
         atlas.updatePageLayout(KeyboardPage.PAGE_0_TEXT)
@@ -104,14 +104,14 @@ class PortraitMiddleModeTest {
             width = 1080f,
             height = 780f,
             density = 3f,
-            offsetX = 81f,
-            contentWidth = 918f,
+            offsetX = 118.8f,
+            contentWidth = 842.4f,
             landscapePanelDock = LandscapePanelDock.PORTRAIT_MIDDLE
         )
         atlas.updatePageLayout(KeyboardPage.PAGE_0_TEXT)
 
-        val leftBoundaryX = 80.5f
-        val rightBoundaryX = 999.5f
+        val leftBoundaryX = 118.3f
+        val rightBoundaryX = 961.7f
         val row0CenterY = atlas.stripHeight + (atlas.rowHeight / 2f)
 
         // Edge touches inside gutters must resolve to gutter keys, NOT T9 keys
@@ -122,14 +122,14 @@ class PortraitMiddleModeTest {
         assertNull(atlas.findKeyAt(rightBoundaryX, row0CenterY))
 
         // Inside T9 bounds must resolve to T9 keys, NOT gutter keys
-        assertNull(atlas.findLandscapePanelKeyAt(82f, row0CenterY))
-        assertNotNull(atlas.findKeyAt(82f, row0CenterY))
-        assertNull(atlas.findLandscapePanelKeyAt(998f, row0CenterY))
-        assertNotNull(atlas.findKeyAt(998f, row0CenterY))
+        assertNull(atlas.findLandscapePanelKeyAt(119.5f, row0CenterY))
+        assertNotNull(atlas.findKeyAt(119.5f, row0CenterY))
+        assertNull(atlas.findLandscapePanelKeyAt(960.5f, row0CenterY))
+        assertNotNull(atlas.findKeyAt(960.5f, row0CenterY))
 
         // Tight horizontal cancel check when sliding from gutter key into T9 keypad
         val commaKey = atlas.landscapePanelLayout.getKey(2)
-        assertFalse(atlas.landscapePanelLayout.isTouchInsideKey(commaKey, 81f + 3f * 3f, row0CenterY))
+        assertFalse(atlas.landscapePanelLayout.isTouchInsideKey(commaKey, 118.8f + 3f * 3f, row0CenterY))
     }
 
     @Test
@@ -139,8 +139,8 @@ class PortraitMiddleModeTest {
             width = 1080f,
             height = 780f,
             density = 3f,
-            offsetX = 81f,
-            contentWidth = 918f,
+            offsetX = 118.8f,
+            contentWidth = 842.4f,
             landscapePanelDock = LandscapePanelDock.PORTRAIT_MIDDLE
         )
 
@@ -269,5 +269,64 @@ class PortraitMiddleModeTest {
         val page1Ids = mutableListOf<Int>()
         helper.collectVisibleVirtualViews(page1Ids)
         assertTrue(page1Ids.none { it >= KeyboardAccessibilityHelper.PANEL_ID_BASE && it < KeyboardAccessibilityHelper.EMOJI_TAB_ID_BASE })
+    }
+
+    @Test
+    fun testPortraitLeftAndRightExposeStripSwapAndHideKeysInEmptyGutter() {
+        val atlas = KeyAtlas()
+
+        // Left-Handed (85% left, 15% right empty gutter)
+        atlas.computeGeometry(
+            width = 1080f,
+            height = 780f,
+            density = 3f,
+            offsetX = 0f,
+            contentWidth = 1080f * 0.85f,
+            landscapePanelDock = LandscapePanelDock.PORTRAIT_LEFT
+        )
+        atlas.updatePageLayout(KeyboardPage.PAGE_0_TEXT)
+
+        assertTrue(atlas.isLandscapePanelActive)
+        assertEquals(2, atlas.landscapePanelLayout.activeKeyCount)
+        val leftSwap = atlas.landscapePanelLayout.getKey(0)
+        val leftHide = atlas.landscapePanelLayout.getKey(1)
+        assertEquals(LandscapePanelAction.SWAP_SIDE, leftSwap.action)
+        assertEquals("⇄", leftSwap.label)
+        assertEquals(LandscapePanelAction.HIDE_IME, leftHide.action)
+        assertEquals("⌄", leftHide.label)
+        assertTrue(leftSwap.bounds.left >= atlas.stripBounds.right)
+        assertTrue(leftHide.bounds.right <= 1080f)
+        assertTrue(leftSwap.bounds.bottom <= atlas.stripHeight)
+        assertTrue(leftHide.bounds.bottom <= atlas.stripHeight)
+        assertNull(atlas.findLandscapePanelKeyAt(atlas.stripBounds.right + 10f, atlas.stripHeight + 50f))
+        atlas.updatePageLayout(KeyboardPage.PAGE_1_NUM_SYM)
+        assertFalse(atlas.landscapePanelLayout.isVisibleOnPage(KeyboardPage.PAGE_1_NUM_SYM))
+
+        // Right-Handed (15% left empty gutter, 85% right)
+        atlas.computeGeometry(
+            width = 1080f,
+            height = 780f,
+            density = 3f,
+            offsetX = 1080f * 0.15f,
+            contentWidth = 1080f * 0.85f,
+            landscapePanelDock = LandscapePanelDock.PORTRAIT_RIGHT
+        )
+        atlas.updatePageLayout(KeyboardPage.PAGE_0_TEXT)
+
+        assertTrue(atlas.isLandscapePanelActive)
+        assertEquals(2, atlas.landscapePanelLayout.activeKeyCount)
+        val rightSwap = atlas.landscapePanelLayout.getKey(0)
+        val rightHide = atlas.landscapePanelLayout.getKey(1)
+        assertEquals(LandscapePanelAction.SWAP_SIDE, rightSwap.action)
+        assertEquals("⇄", rightSwap.label)
+        assertEquals(LandscapePanelAction.HIDE_IME, rightHide.action)
+        assertEquals("⌄", rightHide.label)
+        assertTrue(rightSwap.bounds.left >= 0f)
+        assertTrue(rightHide.bounds.right <= atlas.stripBounds.left)
+        assertTrue(rightSwap.bounds.bottom <= atlas.stripHeight)
+        assertTrue(rightHide.bounds.bottom <= atlas.stripHeight)
+        assertNull(atlas.findLandscapePanelKeyAt(10f, atlas.stripHeight + 50f))
+        atlas.updatePageLayout(KeyboardPage.PAGE_1_NUM_SYM)
+        assertFalse(atlas.landscapePanelLayout.isVisibleOnPage(KeyboardPage.PAGE_1_NUM_SYM))
     }
 }

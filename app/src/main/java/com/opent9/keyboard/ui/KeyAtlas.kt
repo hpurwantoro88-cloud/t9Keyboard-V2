@@ -361,8 +361,11 @@ class KeyAtlas {
         computePage1Geometry(p1Width, height, density, p1OffsetX)
 
         // In Landscape Compact+Panel or Portrait Middle mode, 10-column symbol pages and 7-column emoji grid use full width
-        val fullOrContentWidth = if (landscapePanelDock != LandscapePanelDock.NONE) width else contentWidth
-        val fullOrOffsetX = if (landscapePanelDock != LandscapePanelDock.NONE) 0f else offsetX
+        val expandsFullWidth = landscapePanelDock != LandscapePanelDock.NONE &&
+            landscapePanelDock != LandscapePanelDock.PORTRAIT_LEFT &&
+            landscapePanelDock != LandscapePanelDock.PORTRAIT_RIGHT
+        val fullOrContentWidth = if (expandsFullWidth) width else contentWidth
+        val fullOrOffsetX = if (expandsFullWidth) 0f else offsetX
         computePage23Geometry(page2Keys, fullOrContentWidth, height, density, fullOrOffsetX)
         computePage23Geometry(page3Keys, fullOrContentWidth, height, density, fullOrOffsetX)
         emojiAtlas.computeLayout(fullOrContentWidth, height, density, fullOrOffsetX)
@@ -660,7 +663,7 @@ class KeyAtlas {
 
         if (y < stripHeight) return null
         if (rowHeight <= 0f || colWidth <= 0f) return null
-        val marginTol = if (landscapePanelLayout.dock == LandscapePanelDock.PORTRAIT_MIDDLE && isLandscapePanelActive) {
+        val marginTol = if (landscapePanelLayout.dock.isPortraitOneHanded && isLandscapePanelActive) {
             0f
         } else {
             8f * density

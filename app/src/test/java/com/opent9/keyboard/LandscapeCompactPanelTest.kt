@@ -82,12 +82,12 @@ class LandscapeCompactPanelTest {
         val portraitLeft = KeyboardDimensionCalculator.calculateLandscapeLayoutSpec(1080, density, false, 1, "left")
         assertEquals(0f, portraitLeft.offsetX, 0.01f)
         assertEquals(1080f * 0.85f, portraitLeft.contentWidth, 0.01f)
-        assertEquals(LandscapePanelDock.NONE, portraitLeft.panelDock)
+        assertEquals(LandscapePanelDock.PORTRAIT_LEFT, portraitLeft.panelDock)
 
         val portraitRight = KeyboardDimensionCalculator.calculateLandscapeLayoutSpec(1080, density, false, 2, "left")
         assertEquals(1080f * 0.15f, portraitRight.offsetX, 0.01f)
         assertEquals(1080f * 0.85f, portraitRight.contentWidth, 0.01f)
-        assertEquals(LandscapePanelDock.NONE, portraitRight.panelDock)
+        assertEquals(LandscapePanelDock.PORTRAIT_RIGHT, portraitRight.panelDock)
     }
 
     @Test
